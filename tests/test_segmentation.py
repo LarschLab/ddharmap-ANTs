@@ -355,6 +355,22 @@ class SegmentationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "force_recompute"):
                 self._run_anatomy(analysis_dir, output_root, source, model, hessian_beta=0.25)
 
+    def test_anatomy_stage_writes_tiffs_as_z_slices_for_imagej(self) -> None:
+        # Without explicit axes, tifffile writes an ImageJ 3D stack as channels.
+        with TemporaryDirectory() as tmpdir:
+            analysis_dir, output_root, source, model, _ = self._hessian_fixture(Path(tmpdir))
+            result = self._run_anatomy(analysis_dir, output_root, source, model)
+            tag = "hessian2d_s1p5_b0p50"
+            for path in (
+                result["bindings"]["ANAT_LABELS_PATH"],
+                output_root / "raw" / "converted_nrrd_to_tif" / f"prepared_ex_vivo_{tag}_8bit.tif",
+                output_root / "cellpose_input" / f"prepared_ex_vivo_{tag}.tif",
+            ):
+                with tifffile.TiffFile(path) as tif:
+                    self.assertEqual(tif.series[0].axes, "ZYX", path.name)
+                    self.assertEqual(tif.imagej_metadata.get("slices"), 2, path.name)
+                    self.assertNotIn("channels", tif.imagej_metadata, path.name)
+
     def test_hessian_stage_refuses_unbound_or_stale_masks_and_keeps_state_on_failure(self) -> None:
         with TemporaryDirectory() as tmpdir:
             analysis_dir, output_root, source, model, source_arr = self._hessian_fixture(Path(tmpdir))

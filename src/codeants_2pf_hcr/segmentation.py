@@ -178,6 +178,19 @@ def _mask_preprocessing_method(mask_path: Path) -> str:
     return HESSIAN_VALLEY_METHOD if f"_{HESSIAN_VALLEY_METHOD}_" in mask_path.name else "none"
 
 
+def _imagej_axes(volume: np.ndarray) -> str:
+    """ImageJ axes for a ZYX volume or a YX image.
+
+    Without explicit axes, tifffile writes an ImageJ 3D stack as channels
+    (CYX), so FIJI shows Z slices as channels.
+    """
+    return "ZYX" if np.ndim(volume) == 3 else "YX"
+
+
+def _write_imagej_stack(path: Path, volume: np.ndarray) -> None:
+    tifffile.imwrite(str(path), volume, imagej=True, compression="deflate", metadata={"axes": _imagej_axes(volume)})
+
+
 def _write_cellpose_input(source: Path, volume_zyx: np.ndarray, out_path: Path, *, log_lines: list[str]) -> None:
     """Write the Cellpose input with the source's header and axis layout (NRRD) or as TIFF.
 
@@ -198,9 +211,12 @@ def _write_cellpose_input(source: Path, volume_zyx: np.ndarray, out_path: Path, 
             log_lines.append(f"[ANAT CP] Rewriting Cellpose input (content or header differed): {out_path}")
         nrrd.write(str(out_path), on_disk, header, index_order="C")
     else:
-        if out_path.exists() and np.array_equal(np.asarray(tifffile.imread(str(out_path))), volume_zyx):
-            return
-        tifffile.imwrite(str(out_path), volume_zyx, imagej=True, compression="deflate")
+        if out_path.exists():
+            with tifffile.TiffFile(str(out_path)) as existing:
+                same = existing.series[0].axes == _imagej_axes(volume_zyx) and np.array_equal(existing.asarray(), volume_zyx)
+            if same:
+                return
+        _write_imagej_stack(out_path, volume_zyx)
 
 
 def _publish_segmentation(
@@ -877,7 +893,7 @@ def run_anatomy_cellpose_stage(
         }
 
     if cfg.save_8bit and (cfg.force_recompute or (not anat_8bit_path.exists())):
-        tifffile.imwrite(str(anat_8bit_path), anat_u8, imagej=True, compression="deflate")
+        _write_imagej_stack(anat_8bit_path, anat_u8)
         log_lines.append(f"[ANAT CP] Saved 8-bit anatomy TIFF: {anat_8bit_path}")
 
     use_gpu = _resolve_cellpose_gpu_flag(use_gpu=cfg.use_gpu, compute_device=cfg.compute_device)
@@ -923,7 +939,7 @@ def run_anatomy_cellpose_stage(
     staging = Path(tempfile.mkdtemp(prefix=".staging_", dir=output_base))
     try:
         staged_mask = staging / anat_mask_out.name
-        tifffile.imwrite(str(staged_mask), anat_masks.astype(out_dtype), imagej=True, compression="deflate")
+        _write_imagej_stack(staged_mask, anat_masks.astype(out_dtype))
         if _mask_shape(staged_mask) != expected_shape:
             raise RuntimeError(f"Staged mask shape {_mask_shape(staged_mask)} != input {expected_shape}")
         staged_binding = write_anatomy_mask_binding(staged_mask, anat_u8, preprocessing=preprocessing, source_path=anat_src)
