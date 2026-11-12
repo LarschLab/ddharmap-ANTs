@@ -9135,6 +9135,18 @@ def _build_hcr_label_metrics_csv(
     return output_path
 
 
+def _infer_hcr_anatomy_label_z_order(anatomy_intensity_path: Path, anatomy_labels_path: Path) -> str:
+    """Anatomy-label page order relative to the anatomy NRRD grid that HCR labels are warped onto.
+
+    Anatomy labels may have been segmented on the z-reversed anatomy TIFF; HCR/anatomy
+    overlap must compare the same physical depth.
+    """
+    from .matching import infer_anatomy_label_volume_z_order
+    from .spatial import imread_any
+
+    return infer_anatomy_label_volume_z_order(imread_any(anatomy_intensity_path), imread_any(anatomy_labels_path))
+
+
 def _write_recomputed_hcr_anatomy_match_csvs(
     *,
     aligned_label_paths: tuple[Path, ...],
@@ -9142,6 +9154,7 @@ def _write_recomputed_hcr_anatomy_match_csvs(
     anatomy_labels_path: Path,
     output_root: Path,
     vox_anat_um: dict[str, float],
+    anatomy_label_z_order: str,
 ) -> tuple[Path, ...]:
     import pandas as pd
     from .matching import build_hcr_anatomy_match_tables
@@ -9157,7 +9170,7 @@ def _write_recomputed_hcr_anatomy_match_csvs(
             raise ValueError(f"No HCR label-quality rows found for {label_path.name}")
         matches, final_pairs, review, _qc = build_hcr_anatomy_match_tables(
             imread_any(label_path), anatomy_labels, vox_anat_um=vox_anat_um,
-            label_quality_df=quality,
+            label_quality_df=quality, anatomy_label_z_order=anatomy_label_z_order,
         )
         save_base = output_root / label_path.name.replace("_labels_uint16.tif", "")
         for path, frame in (
@@ -9539,10 +9552,14 @@ def run_register_hcr_to_anatomy_stage(
         label_metrics_path = _build_hcr_label_metrics_csv(
             paths=paths, aligned_label_paths=aligned_label_paths, output_root=aligned_output_root,
         )
+        anatomy_label_z_order = _infer_hcr_anatomy_label_z_order(
+            paths.anatomy_preproc_dir / f"{config.fish_id}_anatomy_2P_GCaMP.nrrd", Path(anat_labels_path),
+        )
         recomputed_match_outputs = _write_recomputed_hcr_anatomy_match_csvs(
             aligned_label_paths=aligned_label_paths, label_metrics_path=label_metrics_path,
             anatomy_labels_path=Path(anat_labels_path), output_root=aligned_output_root,
             vox_anat_um=_anatomy_zyx_spacing_from_voxel_cache(paths),
+            anatomy_label_z_order=anatomy_label_z_order,
         )
         recomputed_outputs = recomputed_label_outputs + (label_metrics_path,) + recomputed_match_outputs
         staged_outputs = (*copied_outputs, *recomputed_outputs)
@@ -9628,6 +9645,13 @@ def run_register_hcr_to_anatomy_stage(
                 detail="HCR prewarp label-quality provenance was recomputed without creating a filtered label stack",
                 observed=f"{direct_filter_stats_recompute_count}/{len(direct_warp_results)}",
                 expected="all recomputed masks",
+            ),
+            StageCheckRecord(
+                label="HCR/anatomy label Z order",
+                status="pass",
+                detail="anatomy-label page order relative to the anatomy NRRD grid, inferred from label-boundary evidence on every page; reversed labels are flipped before HCR/anatomy overlap",
+                observed=anatomy_label_z_order,
+                expected="direct or reverse (unambiguous)",
             ),
             StageCheckRecord(
                 label="HCR direct ANTs match table recompute",

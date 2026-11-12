@@ -1695,7 +1695,15 @@ def test_single_fish_pipeline_cli_register_functional_to_anatomy_outputs_manifes
     assert any(output["label"] == "staged functional transform table" for output in payload["outputs"])
 
 
-def test_register_hcr_to_anatomy_stage_stages_small_aligned_artifacts(tmp_path: Path) -> None:
+@pytest.fixture
+def direct_hcr_label_z_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stage fixtures use one-page placeholder volumes, so stub the z-order inference (tested in test_matching)."""
+    import codeants_2pf_hcr.pipeline as pipeline_module
+
+    monkeypatch.setattr(pipeline_module, "_infer_hcr_anatomy_label_z_order", lambda *_paths: "direct")
+
+
+def test_register_hcr_to_anatomy_stage_stages_small_aligned_artifacts(tmp_path: Path, direct_hcr_label_z_order: None) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     source_root = fish_dir / "03_analysis" / "confocal" / "aligned"
     _write_hcr_aligned_artifacts(source_root, fish_dir.name)
@@ -1714,9 +1722,10 @@ def test_register_hcr_to_anatomy_stage_stages_small_aligned_artifacts(tmp_path: 
     assert manifest.parameters["hcr_recompute_mode"] == "accepted_label_staging_plus_table_driven_quality_and_match_recompute"
     assert any(check.label == "large aligned intensity volumes not copied" and check.status == "pass" for check in manifest.checks)
     assert any(check.label == "HCR direct recompute matching metadata" and check.status == "warn" for check in manifest.checks)
+    assert any(check.label == "HCR/anatomy label Z order" and check.observed == "direct" for check in manifest.checks)
 
 
-def test_register_hcr_to_anatomy_stage_reports_direct_ants_recompute_prerequisites(tmp_path: Path) -> None:
+def test_register_hcr_to_anatomy_stage_reports_direct_ants_recompute_prerequisites(tmp_path: Path, direct_hcr_label_z_order: None) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     source_root = fish_dir / "03_analysis" / "confocal" / "aligned"
     _write_hcr_aligned_artifacts(source_root, fish_dir.name)
@@ -1748,6 +1757,7 @@ def test_register_hcr_to_anatomy_stage_reports_direct_ants_recompute_prerequisit
 def test_register_hcr_to_anatomy_stage_can_recompute_direct_ants_labels(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    direct_hcr_label_z_order: None,
 ) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     source_root = fish_dir / "03_analysis" / "confocal" / "aligned"
@@ -1831,7 +1841,7 @@ def test_register_hcr_to_anatomy_stage_can_recompute_direct_ants_labels(
     assert meta["filter_stats"]["filter_policy_version"] == "table_driven_hcr_label_quality_v1"
 
 
-def test_register_hcr_to_anatomy_stage_refuses_existing_outputs_without_force(tmp_path: Path) -> None:
+def test_register_hcr_to_anatomy_stage_refuses_existing_outputs_without_force(tmp_path: Path, direct_hcr_label_z_order: None) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     source_root = fish_dir / "03_analysis" / "confocal" / "aligned"
     _write_hcr_aligned_artifacts(source_root, fish_dir.name)
@@ -1858,9 +1868,15 @@ def test_register_hcr_to_anatomy_stage_fails_without_required_aligned_artifacts(
 
 
 def test_single_fish_pipeline_cli_register_hcr_to_anatomy_outputs_manifest(tmp_path: Path) -> None:
+    import nrrd
+    import numpy as np
+
     fish_dir = _make_minimal_fish(tmp_path)
     source_root = fish_dir / "03_analysis" / "confocal" / "aligned"
     _write_hcr_aligned_artifacts(source_root, fish_dir.name)
+    # One-page anatomy intensity: the label z-order check needs a readable NRRD (one page has no order).
+    anatomy_nrrd = fish_dir / "02_reg" / "00_preprocessing" / "2p_anatomy" / f"{fish_dir.name}_anatomy_2P_GCaMP.nrrd"
+    nrrd.write(str(anatomy_nrrd), np.zeros((5, 4, 1), dtype=np.uint8))
     pipeline_root = tmp_path / "staged"
 
     result = subprocess.run(

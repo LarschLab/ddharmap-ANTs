@@ -15,6 +15,7 @@ from codeants_2pf_hcr.matching import (
     build_hcr_mask_fate_df,
     build_functional_anatomy_debug_stage,
     build_functional_roi_master_df,
+    infer_anatomy_label_volume_z_order,
     infer_anatomy_label_z_mode,
     resample_image,
     resolve_plane_transform,
@@ -59,6 +60,7 @@ def test_build_hcr_anatomy_match_tables_classifies_final_and_review_pairs() -> N
         anat,
         vox_anat_um={"dz": 1.0, "dy": 1.0, "dx": 1.0},
         iou_min=0.8,
+        anatomy_label_z_order="direct",
     )
 
     assert {
@@ -80,6 +82,53 @@ def test_build_hcr_anatomy_match_tables_classifies_final_and_review_pairs() -> N
     assert int(qc["pairs_after_filter_iou_quality_good"]) == 1
 
 
+def _two_depth_hcr_and_reversed_anatomy_labels() -> tuple[np.ndarray, np.ndarray]:
+    """HCR cell 1 at physical z=0; anatomy labels stored z-reversed (page 1 = physical z=0)."""
+    conf = np.zeros((2, 4, 4), dtype=np.uint16)
+    conf[0, 1:3, 1:3] = 1
+    anat_pages = np.zeros_like(conf)
+    anat_pages[1, 1:3, 1:3] = 10  # physical z=0: same cell as HCR label 1
+    anat_pages[0, 1:3, 1:3] = 20  # physical z=1: the cell directly below
+    return conf, anat_pages
+
+
+def test_hcr_anatomy_match_flips_reversed_anatomy_labels_before_overlap() -> None:
+    conf, anat_pages = _two_depth_hcr_and_reversed_anatomy_labels()
+    vox = {"dz": 2.0, "dy": 1.0, "dx": 1.0}
+
+    _, reversed_final, _, _ = build_hcr_anatomy_match_tables(
+        conf, anat_pages, vox_anat_um=vox, iou_min=0.0, anatomy_label_z_order="reverse")
+    _, direct_final, _, _ = build_hcr_anatomy_match_tables(
+        conf, anat_pages, vox_anat_um=vox, iou_min=0.0, anatomy_label_z_order="direct")
+
+    assert reversed_final[["conf_label", "twoP_label"]].to_dict("records") == [{"conf_label": 1, "twoP_label": 10}]
+    assert direct_final[["conf_label", "twoP_label"]].to_dict("records") == [{"conf_label": 1, "twoP_label": 20}]
+
+
+def test_hcr_anatomy_match_requires_a_known_label_z_order() -> None:
+    conf, anat_pages = _two_depth_hcr_and_reversed_anatomy_labels()
+    with pytest.raises(TypeError):
+        build_hcr_anatomy_match_tables(conf, anat_pages, vox_anat_um={"dz": 2.0, "dy": 1.0, "dx": 1.0})
+    with pytest.raises(ValueError, match="anatomy_label_z_order"):
+        build_hcr_anatomy_match_tables(
+            conf, anat_pages, vox_anat_um={"dz": 2.0, "dy": 1.0, "dx": 1.0}, anatomy_label_z_order="auto")
+
+
+def test_infer_anatomy_label_volume_z_order_uses_every_page() -> None:
+    # Each intensity page has one bright square at a page-specific position;
+    # labels were segmented on the z-reversed stack.
+    anatomy = np.zeros((4, 32, 32), dtype=np.float32)
+    for z in range(4):
+        anatomy[z, 4 + 5 * z:12 + 5 * z, 4 + 5 * z:12 + 5 * z] = 1.0
+    labels = np.zeros((4, 32, 32), dtype=np.uint16)
+    for z in range(4):
+        labels[3 - z][anatomy[z] > 0] = z + 1
+
+    assert infer_anatomy_label_volume_z_order(anatomy, labels) == "reverse"
+    assert infer_anatomy_label_volume_z_order(anatomy, labels[::-1]) == "direct"
+    assert infer_anatomy_label_volume_z_order(anatomy[:1], labels[:1]) == "direct"
+
+
 def test_hcr_anatomy_radius_gate_retains_rejected_candidate_in_review() -> None:
     anatomy = np.zeros((1, 4, 6), dtype=np.uint16)
     conf = np.zeros_like(anatomy)
@@ -88,7 +137,7 @@ def test_hcr_anatomy_radius_gate_retains_rejected_candidate_in_review() -> None:
     conf[0, 1, 3] = 3
     matches, final, review, _ = build_hcr_anatomy_match_tables(
         conf, anatomy, vox_anat_um={"dz": 2.0, "dy": 1.0, "dx": 1.0},
-        iou_min=0.0,
+        iou_min=0.0, anatomy_label_z_order="direct",
     )
     assert len(matches) == 1
     assert bool(matches.iloc[0]["within_geometry_gate"])
@@ -110,7 +159,7 @@ def test_hcr_low_confidence_segmentation_cannot_enter_final_pairs() -> None:
     }])
     matches, final, review, _ = build_hcr_anatomy_match_tables(
         conf, anatomy, vox_anat_um={"dz": 2.0, "dy": 1.0, "dx": 1.0},
-        label_quality_df=quality,
+        label_quality_df=quality, anatomy_label_z_order="direct",
     )
     assert bool(matches.iloc[0]["within_geometry_gate"])
     assert bool(matches.iloc[0]["passes_anatomy_radius_gate"])

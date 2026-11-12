@@ -937,9 +937,24 @@ def build_hcr_anatomy_match_tables(
     min_overlap_frac_conf: float = 0.0,
     min_overlap_frac_twop: float = 0.0,
     label_quality_df: pd.DataFrame | None = None,
+    anatomy_label_z_order: str,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Pair HCR labels warped onto the in vivo anatomy grid with in vivo anatomy labels.
+
+    ``anatomy_label_z_order`` states how the anatomy-label pages relate to the
+    anatomy intensity grid the HCR labels were warped onto: ``"direct"`` (same
+    page order) or ``"reverse"`` (labels segmented on a z-reversed stack, e.g.
+    the anatomy TIFF). Reversed labels are flipped into the HCR grid before any
+    centroid or overlap is computed, so both volumes compare the same physical
+    depth. It is required because a wrong order silently pairs cells from
+    mirrored depths. Anatomy label IDs are unchanged.
+    """
+    if anatomy_label_z_order not in {"direct", "reverse"}:
+        raise ValueError(f"anatomy_label_z_order must be 'direct' or 'reverse', got {anatomy_label_z_order!r}")
     conf_arr = _ensure_uint_labels(conf_labels_2p)
     anat_arr = _ensure_uint_labels(anatomy_labels)
+    if anatomy_label_z_order == "reverse":
+        anat_arr = anat_arr[::-1]
     if conf_arr.shape != anat_arr.shape and conf_arr.ndim == 3:
         transposed = np.transpose(conf_arr, (2, 1, 0))
         if transposed.shape == anat_arr.shape:
@@ -1388,6 +1403,21 @@ def infer_anatomy_label_z_mode(
             f"required_gap={minimum_gap:.6g})"
         )
     return winner, summary
+
+
+def infer_anatomy_label_volume_z_order(anatomy_stack: ArrayLike, anatomy_labels: ArrayLike) -> str:
+    """Infer the anatomy-label page order relative to the anatomy intensity stack from every page.
+
+    Uses the same label-boundary evidence and ambiguity rule as
+    ``infer_anatomy_label_z_mode``, but over all intensity pages rather than
+    only functional best-Z planes, because 3-D HCR/anatomy matching uses the
+    whole volume. Raises ``ValueError`` when the order is ambiguous.
+    """
+    z_count = int(np.asarray(anatomy_stack).shape[0])
+    if z_count == 1:
+        return "direct"  # a single page reads the same in either order
+    order, _scores = infer_anatomy_label_z_mode(anatomy_stack, anatomy_labels, [{"best_z": z} for z in range(z_count)])
+    return order
 
 
 def validate_anatomy_label_z_provenance(

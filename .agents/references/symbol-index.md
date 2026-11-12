@@ -306,6 +306,7 @@ Generated manually for the current extracted package surface.
 - `resolve_plane_transform`: Resolve the notebook’s per-plane affine/tform binding from a plane-ref record; `tform_src == "ncc_xy"` with reference shapes returns the native-to-anatomy scale-plus-placement transform.
 - `resolve_anatomy_label_z`: Map an anatomy-intensity `best_z` to the corresponding anatomy-label stack page, including reversed label stacks.
 - `infer_anatomy_label_z_mode`: Compare anatomy-label boundaries with intensity edges across registered best-Z planes and return the direct or reversed page convention plus both aggregate scores.
+- `infer_anatomy_label_volume_z_order`: Same boundary evidence and ambiguity rule as `infer_anatomy_label_z_mode`, over every intensity page; returns `direct`/`reverse` for whole-volume HCR/anatomy matching.
 - `validate_anatomy_label_z_provenance`: Fail-closed validator for explicit mode/page consistency, page range, geometry-plane coverage, and selected-label membership.
 - `resample_labels_nn`: Apply nearest-neighbor label resampling for functional-to-anatomy plane warps and shape harmonization, including ANTs transformlists via ANTsPy or the SimpleITK fallback for single-file affine transformlists.
 - `resample_image`: Apply intensity-image resampling for functional-to-anatomy plane warps, including ANTs transform dictionaries.
@@ -323,7 +324,7 @@ Generated manually for the current extracted package surface.
 - `gene_from_mask`: Infer a gene label from a confocal mask filename.
 - `build_anat_identity_lookup_df`: Build the anatomy-label to identity lookup table from HCR matches.
 - `build_hcr_mask_fate_df`: Reconstruct per-confocal-label match fate rows from `[44]` `hcr_match_results` for downstream rejected-mask QA consumers such as `[50f]` and `[50g]`.
-- `build_hcr_anatomy_match_tables`: Recompute HCR/anatomy match, final-pair, review, and QC summary tables from warped HCR labels and anatomy labels using notebook-compatible overlap, distance, deduplication, pair-type, and quality rules.
+- `build_hcr_anatomy_match_tables`: Recompute HCR/anatomy match, final-pair, review, and QC summary tables from warped HCR labels and anatomy labels using notebook-compatible overlap, distance, deduplication, pair-type, and quality rules. Requires `anatomy_label_z_order` (`direct`/`reverse`); reversed anatomy labels are flipped into the HCR (anatomy NRRD) grid before centroids and overlaps.
 - `build_functional_roi_master_df`: Build the authoritative ROI-centric functional-to-anatomy master table for `[50i]`.
 - `annotate_session_anat_label_duplicates`: Mark same-anatomy-label functional ROI duplicates within each fish/session while retaining all ROI rows and ranking by geometry.
 - `build_hcr_activity_tables`: Build HCR-centric functional candidate/status tables for `[50]`.

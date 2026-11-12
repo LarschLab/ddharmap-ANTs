@@ -483,7 +483,9 @@ def run_identity_gate(dataset, frozen_path, local_root, *, pipeline_root=None, c
     import tifffile
     from .hcr_warp import _filter_hcr_labels_for_direct_warp, _warp_zyx_labels_with_ants, _write_warped_label_tiff, build_hcr_label_metrics
     from .matching import (FunctionalRoiIdentityConfig, attach_identity_to_functional_roi_geometry_df,
-                           build_anat_identity_lookup_df, build_hcr_anatomy_match_tables, gene_from_mask)
+                           build_anat_identity_lookup_df, build_hcr_anatomy_match_tables, gene_from_mask,
+                           infer_anatomy_label_volume_z_order)
+    from .spatial import imread_any
     from .pipeline import (PIPELINE_MANIFEST_VERSION, StageCheckRecord, StageManifest, _anatomy_zyx_spacing_from_voxel_cache,
                            _hcr_match_results_from_staged_final_pairs, describe_manifest_path, stage_manifest_path,
                            stage_manifest_to_json)
@@ -528,9 +530,13 @@ def run_identity_gate(dataset, frozen_path, local_root, *, pipeline_root=None, c
                                           voxel_zyx_um=spacing, transformed_labels_zyx=warped, measurement_space='native_exvivo')
     log('Matching ex-vivo masks to in-vivo anatomy labels')
     anat_labels = tifffile.imread(anat_labels_path)
+    # The masks were warped onto the anatomy NRRD grid; resolve the anatomy-label page order against it.
+    anatomy_label_z_order = infer_anatomy_label_volume_z_order(imread_any(anatomy_2p), anat_labels)
+    log(f'Anatomy-label Z order relative to the in-vivo NRRD: {anatomy_label_z_order}')
     # Geometry is matched once for all ex-vivo masks, independent of identity.
     matches, final_pairs, review, _ = build_hcr_anatomy_match_tables(
-        warped, anat_labels, vox_anat_um=_anatomy_zyx_spacing_from_voxel_cache(paths), label_quality_df=metrics_all)
+        warped, anat_labels, vox_anat_um=_anatomy_zyx_spacing_from_voxel_cache(paths), label_quality_df=metrics_all,
+        anatomy_label_z_order=anatomy_label_z_order)
     paired = set(pd.to_numeric(final_pairs.get('conf_label', pd.Series(dtype=float))).dropna().astype(int))
     metric_rows = []
     gene_order = list(FunctionalRoiIdentityConfig().default_gene_order)
