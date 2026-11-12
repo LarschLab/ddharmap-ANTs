@@ -13,6 +13,7 @@ import pytest
 matplotlib.use("Agg")
 
 from codeants_2pf_hcr.plots.qc_identity_functional import (
+    build_identity_function_anatomy_rows,
     build_marker_trace_rows,
     build_population_response_matrix,
     build_status_coverage_tables,
@@ -36,15 +37,18 @@ def _write_bundle(tmp_path: Path) -> dict:
         {"fish_id": FISH, "plane_idx": 0, "func_label": 1, "identity_label": "pth2",
          "response_is_active": True, "response_class": "bout-responsive",
          "bpi_category": "bout-responsive",
-         "centroid_x_anat": 2.0, "centroid_y_anat": 3.0},
+         "centroid_x_anat": np.nan, "centroid_y_anat": np.nan,
+         "centroid_x_func_anat": 2.0, "centroid_y_func_anat": 3.0},
         {"fish_id": FISH, "plane_idx": 0, "func_label": 2, "identity_label": np.nan,
          "response_is_active": True, "response_class": "continuous-responsive",
          "bpi_category": "continuous-responsive",
-         "centroid_x_anat": 7.0, "centroid_y_anat": 4.0},
+         "centroid_x_anat": 7.0, "centroid_y_anat": 4.0,
+         "centroid_x_func_anat": 7.0, "centroid_y_func_anat": 4.0},
         {"fish_id": FISH, "plane_idx": 0, "func_label": 3, "identity_label": np.nan,
          "response_is_active": True, "response_class": "low activity",
          "bpi_category": "low activity",
-         "centroid_x_anat": 5.0, "centroid_y_anat": 6.0},
+         "centroid_x_anat": 5.0, "centroid_y_anat": 6.0,
+         "centroid_x_func_anat": 5.0, "centroid_y_func_anat": 6.0},
     ])
     status = pd.DataFrame([
         {"fish_id": FISH, "gene": "pth2", "anat_label": i + 1, "functional_status": value}
@@ -217,3 +221,12 @@ def test_population_matrix_reads_signed_auc_independently_of_display_traces(tmp_
     label_extent = colorbar.yaxis.label.get_window_extent()
     assert label_extent.x1 < magnitude.get_window_extent().x0
     plt.close(figure)
+
+
+def test_identity_anatomy_rows_place_rois_that_lost_their_anatomy_claim(tmp_path: Path) -> None:
+    # ROI 1 is HCR-selected but has no matched anatomy-label centroid (claim lost);
+    # it is placed at its own projected centroid.
+    bundle = _write_bundle(tmp_path)
+    rows = build_identity_function_anatomy_rows(bundle)
+    roi1 = rows.loc[rows["func_label"].eq(1)].iloc[0]
+    assert (roi1["centroid_x_func_anat"], roi1["centroid_y_func_anat"]) == (2.0, 3.0)

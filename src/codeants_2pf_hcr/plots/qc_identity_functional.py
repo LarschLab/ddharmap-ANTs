@@ -86,7 +86,7 @@ def load_identity_functional_qc_bundle(
     summary_path, summary = _read_csv(trace_summary_path, label="Q1 trace summary", fish_id=fish_id)
     points_path, points = _read_csv(motion_auc_points_path, label="motion AUC points", fish_id=fish_id)
     counts_path, counts = _read_csv(motion_auc_counts_path, label="motion AUC counts", fish_id=fish_id)
-    _require(master, (*_ROI_KEYS, "identity_label", "response_is_active", "response_class", "bpi_category", "centroid_x_anat", "centroid_y_anat"), label="ROI master")
+    _require(master, (*_ROI_KEYS, "identity_label", "response_is_active", "response_class", "bpi_category", "centroid_x_func_anat", "centroid_y_func_anat"), label="ROI master")
     _require(status, ("gene", "anat_label", "functional_status"), label="HCR activity status")
     _require(pairs, ("gene", "plane", "func_label", "response_is_active", "response_class", "is_selected_for_analysis"), label="selected HCR pairs")
     _require(summary, (*_ROI_KEYS, "session_label", "stim_type", "any_presented_response_state"), label="Q1 trace summary")
@@ -440,14 +440,20 @@ def render_status_coverage(
 
 
 def build_identity_function_anatomy_rows(bundle: Mapping[str, Any]) -> pd.DataFrame:
-    """Collapse selected responsive HCR genes to exact per-ROI combinations."""
+    """Collapse selected responsive HCR genes to exact per-ROI combinations.
+
+    Positions are each functional ROI's own centroid projected onto the anatomy grid
+    (``centroid_*_func_anat``). The matched anatomy-label centroid (``centroid_*_anat``)
+    is missing for ROIs that lost a one-to-one anatomy claim, which HCR-centric local
+    selection can still choose.
+    """
     pairs = pd.DataFrame(bundle["hcr_pairs"]).copy()
     pairs = pairs.loc[_as_bool(pairs["response_is_active"])]
     combo = pairs.groupby(list(_ROI_KEYS))["gene"].agg(lambda values: "/".join(sorted(set(values.astype(str))))).rename("identity_bucket").reset_index()
     master = pd.DataFrame(bundle["master"])
-    cols = [*_ROI_KEYS, "centroid_x_anat", "centroid_y_anat", "response_class"]
+    cols = [*_ROI_KEYS, "centroid_x_func_anat", "centroid_y_func_anat", "response_class"]
     rows = combo.merge(master[cols], on=list(_ROI_KEYS), how="left", validate="one_to_one", indicator=True)
-    if rows["_merge"].ne("both").any() or rows[["centroid_x_anat", "centroid_y_anat"]].isna().any(axis=None):
+    if rows["_merge"].ne("both").any() or rows[["centroid_x_func_anat", "centroid_y_func_anat"]].isna().any(axis=None):
         raise ValueError("Selected responsive HCR ROIs lack anatomy-grid coordinates")
     return rows.drop(columns="_merge")
 
@@ -480,7 +486,7 @@ def render_identity_function_anatomy_map(
             if selected.empty:
                 continue
             ax.scatter(
-                selected["centroid_x_anat"], selected["centroid_y_anat"], s=45,
+                selected["centroid_x_func_anat"], selected["centroid_y_func_anat"], s=45,
                 c=[_combo_color(v) for v in selected["identity_bucket"]], marker=marker,
                 edgecolor="white", linewidth=0.55,
             )
