@@ -11,9 +11,9 @@ Code (branch `claude/recorded-stimulus-timing`):
 - `find_experiment_log`: an untokened log that is another round's `_rN_metadata` companion is excluded. Old code scored L765_f06 r1 (planes 0–4) with round 2's log: 36/40 trials had the wrong stimulus label in canonical outputs.
 - Codex reviewed in four rounds (provenance in run specs, override sessions, stale/partial tables, mandatory hashes, current preprocessing metadata); all fixed.
 
-Data: timing tables extracted for L765_f02, L758_f07, L765_f05, L765_f06 and L765_f04 (f04 r2 raw read from the NAS); worst fit residual 0.17 ms. Read-only re-score (same traces and scorer): timing-only responders 1,818 → 2,073, one lost, BPI r = 0.996; L765_f06 r1 42 → 149 with BPI r = −0.27 (old labels wrong). Canonical outputs are unchanged until the replay13 frozen replay (native fish) and an f04 decision.
+Data: timing tables extracted for L765_f02, L758_f07, L765_f05, L765_f06 and L765_f04 (f04 r2 raw read from the NAS); worst fit residual 0.17 ms. Read-only re-score (same traces and scorer): timing-only responders 1,818 → 2,073, one lost, BPI r = 0.996; L765_f06 r1 42 → 149 with BPI r = −0.27 (old labels wrong). Replay13 (frozen replay, registration writers reused, early screen onward recomputed) passed for all four native fish on 2026-11-19; promoted tables are identical to the read-only re-score. L765_f04 awaits its canonical decision.
 
-Open: production replay13 (`~/codeants_validation_scripts/build_replay13.py`, `queue_replay13.zsh`); L765_f04 isolated run needs the timing tables copied into its isolated tree; `find_metadata_csv` still picks the latest untokened metadata (f06 r1; framerate identical, no effect now); per-plane exact timing is used in the pass-vs-repulse analysis but not in scoring.
+Open: L765_f04 isolated run needs the timing tables copied into its isolated tree; `find_metadata_csv` still picks the latest untokened metadata (f06 r1; framerate identical, no effect now); per-plane exact timing is used in the pass-vs-repulse analysis but not in scoring.
 
 ## 2026-10-14 — Hessian valley subtraction becomes the default Cellpose input
 

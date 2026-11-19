@@ -8,7 +8,7 @@
 
 Keep this section short and current. Dated detail belongs in `recent-changes-single-fish.md`. How to run things is in `pipeline-operations.md`.
 
-- **Stimulus timing (2026-11-19).** Response windows now come from ScanImage-recorded aux onsets (`stimulus_timing.py`; extract once per fish with `tools/extract_stimulus_timing.py`), not the planned schedule (up to 3.5 s early). L765_f06 r1 was scored with round 2's log until this fix. Canonical tables change only after the replay13 frozen replay; until then all canonical response/BPI results are on planned timing.
+- **Stimulus timing (2026-11-19).** Response windows now come from ScanImage-recorded aux onsets (`stimulus_timing.py`; extract once per fish with `tools/extract_stimulus_timing.py`), not the planned schedule (up to 3.5 s early). L765_f06 r1 was scored with round 2's log until this fix. Frozen replay `20261119_recorded_stim_timing_replay13` (spec at `298eae9`) promoted this for L765_f02, L758_f07, L765_f05 and L765_f06: all passed, responders 360 / 660 / 289 / 471, every window `scanimage_recorded`. L765_f04 is not re-run (canonical choice open).
 - **Scoring.** Per-stimulus response scoring (`ce9128b`) is approved: LB/RB/LC/RC tests, suppressed and mixed classes, activation-only side tuning, and a `suppression_confidence` label (not a gate). Pooled results are kept as comparison-only `pooled_*` columns.
 - **Early screen.** Danin accepted the shared 16,000-bootstrap `[23b]/[23c]` early screen (2026-10-12). `[23b]` no longer writes the contaminated 50 s summary scalars; early-screen figures use the `[23c]` signed mean AUC.
 - **Native fish.** L765_f02, L758_f07, L765_f05 and L765_f06 were last run as frozen replay `20261013_curated_gallery_replay11` at `edd41ac`.
