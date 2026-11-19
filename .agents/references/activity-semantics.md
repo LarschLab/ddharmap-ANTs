@@ -22,10 +22,36 @@
 Before either classification stage, every session-specific stimulus context is
 mapped onto the complete concatenated Suite2p trace. Acquisition block `B0`
 therefore remains present as baseline context, while only `B1` and `B2` event
-windows are scored. The shared mapping preserves within-block log offsets and
-uses the planned schedule to locate complete acquisition blocks when available.
-`scored_stimulus_windows.csv` records the resulting full-trace coordinates and
-is the timing authority for response/BPI figures.
+windows are scored. `scored_stimulus_windows.csv` records the resulting
+full-trace coordinates and is the timing authority for response/BPI figures.
+
+### Stimulus timing authority (2026-11-19)
+
+Stimulus windows come from ScanImage-recorded timing, extracted once per fish
+with `tools/extract_stimulus_timing.py` into
+`03_analysis/functional/stimulus_timing/` (`stimulus_timing.py`):
+
+- Stimulus appearance = the `auxTrigger0` rising edge in the raw TIFF headers,
+  on the same clock as every frame timestamp. The stimulus computer raises the
+  aux line, logs the onset, then draws the first stimulus frame, so the marker
+  precedes the visible dot by about one refresh plus projector latency (not
+  measured optically; negligible at 2 Hz volumes).
+- Each averaged plane frame's time is reconstructed exactly as resonant
+  preprocessing averaged it. Trace-grid seconds are `trace_frame / fps` at the
+  volume-centre time; a plane's own frame time differs by at most ±0.2 s.
+- Other logged events (pauses, block ends) map through a per-block linear fit
+  of the experiment-log clock onto ScanImage (residual ≤ 0.25 ms, ~8 ppm).
+  Extraction fails if aux and log trial counts differ, the fit residual exceeds
+  10 ms, or the logged block start does not fall 0–200 ms after the
+  acquisition trigger (it is logged after the 50 ms pulse). Scoring rejects
+  tables whose log hash, trial list or onsets disagree with the current log.
+- The planned schedule is never a timing source. Presentation is frame-locked
+  and chained, so real phases run ~0.32 % longer than planned and the last
+  trial of a block starts ~3 s after its planned time. Scoring on the plan
+  (until 2026-11-19) placed late trials' windows up to 3.5 s too early.
+- Without recorded timing the mapper falls back to experiment-log times at the
+  nominal frame rate with a warning; the score and `[23c]` stages then fail
+  their `recorded stimulus timing` check, so production runs cannot use it.
 
 The persisted stimulus-window provenance includes the complete presented
 vocabulary, with an explicit `used_for_bpi` flag. The BPI calculation itself is
@@ -39,9 +65,8 @@ appearance + 10 s) for every condition. Each trial subtracts its own 12.5 s
 true prestimulus pause, ending at stimulus appearance. Pseudo-baseline and
 pseudo-response windows for the bootstrap are distinct duration-matched draws
 from prestimulus pauses in the same imaging session; neither B0 nor poststimulus
-decay enters the null. Planned acquisition-grid onsets and logged pause
-durations are combined on one trace grid because the mapped raw-log and planned
-block offsets can differ. The Q1 timing audit retains both clocks.
+decay enters the null. Logged pause durations are anchored to the recorded
+stimulus onset.
 
 ### Stage 1: per-stimulus signed response tests (approved 2026-10-08)
 

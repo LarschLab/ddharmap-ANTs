@@ -5,6 +5,7 @@ from codeants_2pf_hcr.paths import visible_glob
 
 from dataclasses import dataclass
 import json
+import warnings
 from pathlib import Path
 import re
 from typing import Any
@@ -113,46 +114,22 @@ def _event_blocks(df_evt: pd.DataFrame) -> list[str]:
     return sorted(set(blocks), key=block_key)
 
 
-def _schedule_block_starts(block_table: pd.DataFrame | None) -> tuple[list[str], dict[str, float]]:
-    if not isinstance(block_table, pd.DataFrame) or block_table.empty:
-        return [], {}
-    if not {"block", "start"}.issubset(block_table.columns):
-        return [], {}
-    work = block_table.copy()
-    work["block"] = work["block"].astype(str)
-    work["start"] = pd.to_numeric(work["start"], errors="coerce")
-    work = work[work["block"].ne("") & work["start"].notna()].copy()
-    if work.empty:
-        return [], {}
-    work = work.sort_values("block", key=lambda col: col.map(block_key))
-    blocks = list(dict.fromkeys(work["block"].tolist()))
-    starts = {str(row.block): float(row.start) for row in work.itertuples(index=False)}
-    return blocks, starts
-
-
 def remap_stimulus_tables_to_frame_grid(
     df_evt: pd.DataFrame,
     df_stim: pd.DataFrame,
     *,
     n_frames: int,
     fps: float,
-    block_table: pd.DataFrame | None = None,
     tag: str = "[stim]",
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
-    """Map block-local event times onto the concatenated Suite2p trace grid."""
-    schedule_blocks, schedule_starts = _schedule_block_starts(block_table)
+    """Map block-local experiment-log times onto the concatenated Suite2p trace grid."""
     if df_stim.empty or "block" not in df_stim.columns:
         return df_evt.copy(), df_stim.copy(), {"timing_mode": "frame_grid", "n_blocks": 0}
-    if schedule_blocks:
-        blocks = schedule_blocks
-        logged_starts = schedule_starts
-        timing_source = "planned_schedule"
-    else:
-        event_blocks = _event_blocks(df_evt)
-        stim_blocks = sorted({str(value) for value in df_stim["block"].dropna().astype(str)}, key=block_key)
-        blocks = event_blocks or stim_blocks
-        logged_starts = _logged_block_starts(df_evt, blocks)
-        timing_source = "experiment_log"
+    event_blocks = _event_blocks(df_evt)
+    stim_blocks = sorted({str(value) for value in df_stim["block"].dropna().astype(str)}, key=block_key)
+    blocks = event_blocks or stim_blocks
+    logged_starts = _logged_block_starts(df_evt, blocks)
+    timing_source = "experiment_log"
     n_blocks = len(blocks)
     if n_blocks <= 0:
         return df_evt.copy(), df_stim.copy(), {"timing_mode": "frame_grid", "n_blocks": 0}
@@ -292,17 +269,30 @@ def find_experiment_log(fish_dir: str | Path, fish_id: str, session_label: str |
     for pattern in patterns:
         hits.extend(sorted(visible_glob(base, pattern)))
     hits = _visible_csv_hits(hits)
+    metadata_patterns = [f"*{fish_id}*metadata*.csv", "*metadata*.csv"] if fish_id else ["*metadata*.csv"]
+    metadata_hits: list[Path] = []
+    for pattern in metadata_patterns:
+        metadata_hits.extend(sorted(visible_glob(base, pattern)))
+    metadata_hits = _visible_csv_hits(metadata_hits)
+    session = normalize_session_label(session_label)
+    if session is not None:
+        # A log without a round token defaults to r1, but some later rounds only carry
+        # the token on their metadata (L765_f06: ..._1645_..._r2_metadata.csv next to an
+        # untokened ..._1645_..._experiment_log.csv). Such a log belongs to that round.
+        other_sessions = {
+            _explicit_session_token_in_name(path, fish_id)
+            for path in metadata_hits
+            if _explicit_session_token_in_name(path, fish_id) not in (None, session)
+        }
+        claimed = {_session_companion_log_from_metadata(metadata_hits, fish_id, other) for other in other_sessions}
+        hits = [path for path in hits if path not in claimed]
     hits = _filter_session_files(sorted(set(hits)), fish_id, session_label)
     latest = _latest_file(hits)
     if latest is not None:
         return latest
     if session_label is None:
         return None
-    metadata_patterns = [f"*{fish_id}*metadata*.csv", "*metadata*.csv"] if fish_id else ["*metadata*.csv"]
-    metadata_hits: list[Path] = []
-    for pattern in metadata_patterns:
-        metadata_hits.extend(sorted(visible_glob(base, pattern)))
-    return _session_companion_log_from_metadata(_visible_csv_hits(metadata_hits), fish_id, session_label)
+    return _session_companion_log_from_metadata(metadata_hits, fish_id, session_label)
 
 
 def find_metadata_csv(fish_dir: str | Path, fish_id: str, session_label: str | int | None = None) -> Path | None:
@@ -975,6 +965,77 @@ def build_stim_tables(
     return events, df_stim
 
 
+def _map_recorded_timing_to_trace_grid(
+    context: dict[str, Any],
+    recorded: dict[str, Any],
+    *,
+    n_frames: int,
+    fps: float,
+    onset_delay_sec: float,
+    tag: str,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    """Express logged events and stimuli in trace-grid seconds from ScanImage-recorded timing.
+
+    Trace-grid seconds are ``trace_frame / fps``, so downstream ``round(t * fps)``
+    indexing lands on the frame acquired at that moment. Stimulus onsets come from
+    the aux trigger; every other logged event is mapped with its block's
+    log-to-ScanImage clock fit. Events outside a recorded block are dropped.
+    """
+    from .stimulus_timing import scanimage_time_to_trace_frame, validate_recorded_timing_against_log
+
+    validate_recorded_timing_against_log(
+        recorded,
+        context["df_evt_full"],
+        log_path=context.get("log_path"),
+        preprocessing_metadata_path=context.get("preprocessing_metadata"),
+        tag=tag,
+    )
+    blocks = recorded["blocks"].copy()
+    volumes = recorded["volumes"]
+    stimuli = recorded["stimuli"]
+    if int(n_frames) != len(volumes):
+        raise RuntimeError(f"{tag} Suite2p trace has {int(n_frames)} frames but recorded timing has {len(volumes)} volumes")
+
+    df_evt_full = context["df_evt_full"]
+    evt_rows = []
+    for block in blocks.itertuples(index=False):
+        events = df_evt_full[df_evt_full["event"].astype(str).str.startswith(f"{block.block}_")]
+        scanimage_s = block.log_to_scanimage_offset_s + block.log_to_scanimage_rate * events["time"].astype(float).to_numpy()
+        frames = scanimage_time_to_trace_frame(scanimage_s, volumes[volumes["block"] == block.block])
+        evt_rows.append(pd.DataFrame({"event": events["event"].to_numpy(), "time": frames / float(fps)}))
+    evt = pd.concat(evt_rows, ignore_index=True).sort_values("time").reset_index(drop=True)
+
+    stim = stimuli[["block", "stim_idx", "type"]].copy()
+    stim["stim_idx"] = stim["stim_idx"].astype(int)
+    stim["start"] = stimuli["onset_trace_frame"].to_numpy(dtype=float) / float(fps)
+    stim["end"] = stimuli["end_trace_frame"].to_numpy(dtype=float) / float(fps)
+    stim["duration"] = stim["end"] - stim["start"]
+    side_mode = stim["type"].apply(lambda value: pd.Series(parse_unilateral_stim(value)))
+    side_mode.columns = ["stim_side", "stim_mode"]
+    stim = pd.concat([stim, side_mode], axis=1)
+    motion = stim.apply(
+        lambda row: pd.Series(
+            effective_motion_window(row["start"], row["duration"], row["end"], onset_delay_sec),
+            index=["motion_start", "motion_end", "motion_duration"],
+        ),
+        axis=1,
+    )
+    stim = pd.concat([stim, motion], axis=1)
+    stim["trial_id"] = stim.apply(lambda row: f"{row['block']}_stim{int(row['stim_idx'])}_{row['type']}", axis=1)
+    stim["fps"] = float(fps)
+    stim["scanimage_onset_s"] = stimuli["scanimage_onset_s"].to_numpy(dtype=float)
+
+    block_start_frames = {str(row.block): int(row.first_trace_frame) for row in blocks.itertuples(index=False)}
+    n_volumes = blocks["n_volumes"].astype(int)
+    return evt, stim, {
+        "timing_mode": "frame_grid",
+        "timing_source": "scanimage_recorded",
+        "n_blocks": int(len(blocks)),
+        "frames_per_block": int(n_volumes.iloc[0]) if n_volumes.nunique() == 1 else None,
+        "block_start_frames": block_start_frames,
+    }
+
+
 def map_stimulus_context_to_trace_grid(
     context: dict[str, Any],
     *,
@@ -985,47 +1046,54 @@ def map_stimulus_context_to_trace_grid(
 ) -> dict[str, Any]:
     """Resolve one stimulus context in the coordinate system of a full Suite2p trace.
 
-    Suite2p concatenates one trace block per acquired TIFF. Experiment-log
-    analysis commonly starts at B1 and removes inter-block gaps, so those
-    relative seconds cannot be used directly as full-trace frame indices when
-    B0 is still present. This mapper restores the cumulative block offset from
-    the complete acquisition schedule before any trace extraction occurs.
+    Suite2p concatenates one trace block per acquired TIFF. When the session's
+    ScanImage-recorded timing tables exist (``context["recorded_stimulus_timing"]``),
+    stimulus onsets are the recorded aux-trigger times on the imaging clock.
+    Otherwise the experiment log (stimulus-computer clock) is used, with each
+    block assumed to start on an equal frame grid at the nominal frame rate.
+
+    The planned schedule is never used for timing: presentation is frame-locked
+    and chained, so it runs ~0.3 % behind the plan (up to ~3 s by the last trial
+    of a block; timing audit 2026-11-19). It only names the presented stimuli.
     """
     df_evt_full = context.get("df_evt_full")
     if not isinstance(df_evt_full, pd.DataFrame) or df_evt_full.empty:
         raise RuntimeError(f"{tag} complete experiment-log events are required for trace-grid mapping")
 
-    schedule_blocks = context.get("planned_schedule_blocks")
-    schedule_stimuli = context.get("planned_schedule_stimuli")
-    if isinstance(schedule_blocks, pd.DataFrame) and not schedule_blocks.empty:
-        if not isinstance(schedule_stimuli, pd.DataFrame) or schedule_stimuli.empty:
-            raise RuntimeError(f"{tag} planned schedule declares blocks but no stimulus rows")
-        event_source = df_evt_full.copy()
-        stimulus_source = schedule_stimuli.copy()
-        block_table = schedule_blocks
+    recorded = context.get("recorded_stimulus_timing")
+    if recorded is not None:
+        mapped_events, mapped_stimuli, timing = _map_recorded_timing_to_trace_grid(
+            context,
+            recorded,
+            n_frames=int(n_frames),
+            fps=float(fps),
+            onset_delay_sec=float(onset_delay_sec),
+            tag=tag,
+        )
     else:
+        warnings.warn(
+            f"{tag} no ScanImage-recorded stimulus timing for session {context.get('session_label')}; "
+            "using experiment-log times at the nominal frame rate (run tools/extract_stimulus_timing.py)",
+            stacklevel=2,
+        )
         blocks = _event_blocks(df_evt_full)
         if not blocks:
             raise RuntimeError(f"{tag} no acquisition blocks were found in the complete experiment log")
-        first_block = blocks[0]
         event_source, stimulus_source = build_stim_tables(
             df_evt_full,
             fps=float(fps),
             onset_delay_sec=float(onset_delay_sec),
             remove_interblock_gaps=False,
-            measure_start_block=first_block,
+            measure_start_block=blocks[0],
             measure_start_event="start",
         )
-        block_table = None
-
-    mapped_events, mapped_stimuli, timing = remap_stimulus_tables_to_frame_grid(
-        event_source,
-        stimulus_source,
-        n_frames=int(n_frames),
-        fps=float(fps),
-        block_table=block_table,
-        tag=tag,
-    )
+        mapped_events, mapped_stimuli, timing = remap_stimulus_tables_to_frame_grid(
+            event_source,
+            stimulus_source,
+            n_frames=int(n_frames),
+            fps=float(fps),
+            tag=tag,
+        )
     block_start_frames = timing.get("block_start_frames", {})
     mapped_stimuli["trace_grid_block_start_frame"] = mapped_stimuli["block"].astype(str).map(block_start_frames)
     mapped_stimuli["trace_grid_frames_per_block"] = timing.get("frames_per_block")
@@ -1101,6 +1169,14 @@ def resolve_stimulus_context(
     }
 
 
+def _attach_recorded_timing(ctx: dict[str, Any], fish_dir: str | Path, fish_id: str) -> dict[str, Any]:
+    from .stimulus_timing import load_recorded_stimulus_timing
+
+    label = normalize_session_label(ctx.get("session_label"))
+    ctx["recorded_stimulus_timing"] = load_recorded_stimulus_timing(fish_dir, fish_id, label) if label else None
+    return ctx
+
+
 def resolve_plane_stimulus_contexts(
     *,
     fish_dir: str | Path,
@@ -1127,6 +1203,20 @@ def resolve_plane_stimulus_contexts(
             config=config,
         )
         ctx["session_label"] = "override"
+        # An explicit log keeps its recorded timing only when it is a discovered session's own
+        # log and every requested plane belongs to that session. A metadata-only override picks
+        # its log without a session, so it gets no recorded timing (production stages then fail).
+        if experiment_log_csv is not None:
+            for session in discover_functional_sessions(fish_dir, fish_id):
+                label = normalize_session_label(session.get("session_label"))
+                resolved = find_experiment_log(fish_dir, fish_id, session_label=label)
+                if resolved is None or Path(resolved).resolve() != Path(ctx["log_path"]).resolve():
+                    continue
+                if set(planes) <= set(session.get("output_planes", [])):
+                    ctx["session_label"] = label
+                    ctx["preprocessing_metadata"] = session.get("preprocessing_metadata")
+                    _attach_recorded_timing(ctx, fish_dir, fish_id)
+                break
         return {int(plane): ctx for plane in planes}
 
     sessions = discover_functional_sessions(fish_dir, fish_id)
@@ -1141,6 +1231,7 @@ def resolve_plane_stimulus_contexts(
         )
         ctx["session_label"] = _session_token_in_name(ctx["log_path"], fish_id)
         ctx["session_mapping_source"] = "single_context"
+        _attach_recorded_timing(ctx, fish_dir, fish_id)
         return {int(plane): ctx for plane in planes}
 
     out: dict[int, dict[str, Any]] = {}
@@ -1167,6 +1258,7 @@ def resolve_plane_stimulus_contexts(
         ctx["session_planes"] = session_planes
         ctx["preprocessing_metadata"] = session.get("preprocessing_metadata")
         ctx["session_mapping_source"] = session.get("session_mapping_source") or "preprocessing_metadata"
+        _attach_recorded_timing(ctx, fish_dir, fish_id)
         for plane in target_planes:
             out[int(plane)] = ctx
 
@@ -1180,6 +1272,7 @@ def resolve_plane_stimulus_contexts(
         )
         fallback["session_label"] = _session_token_in_name(fallback["log_path"], fish_id)
         fallback["session_mapping_source"] = "fallback_latest"
+        _attach_recorded_timing(fallback, fish_dir, fish_id)
         for plane in missing:
             out[int(plane)] = fallback
     return out

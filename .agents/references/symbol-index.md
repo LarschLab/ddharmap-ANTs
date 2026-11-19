@@ -336,7 +336,7 @@ Generated manually for the current extracted package surface.
 - `StimulusConfig`: Typed stimulus parsing configuration.
 - `normalize_session_label`: Normalize imaging-session identifiers such as `2`/`r2` for stimulus metadata lookup.
 - `discover_functional_sessions`: Read preprocessing metadata to map output functional planes to imaging sessions.
-- `find_experiment_log`: Discover the fish experiment log CSV, optionally constrained to an imaging session.
+- `find_experiment_log`: Discover the fish experiment log CSV, optionally constrained to an imaging session; an untokened log that is another round's `_rN_metadata` companion is not used for this round (L765_f06).
 - `find_metadata_csv`: Discover the fish metadata CSV, optionally constrained to an imaging session.
 - `load_events_df`: Normalize event/time columns from the experiment log.
 - `load_metadata_params`: Read metadata key-value pairs.
@@ -353,8 +353,18 @@ Generated manually for the current extracted package surface.
 - `build_stim_tables`: Build block and trial tables from event logs.
 - `resolve_stimulus_context`: End-to-end notebook-facing stimulus loader for `[55]`.
 - `resolve_plane_stimulus_contexts`: Resolve per-plane stimulus contexts so multi-session fish use the session-specific experiment/meta CSVs.
-- `remap_stimulus_tables_to_frame_grid`: Remap block-relative stimulus/event tables onto an explicit concatenated trace frame grid while retaining block timing provenance.
-- `map_stimulus_context_to_trace_grid`: Map a resolved session context, including its complete planned block schedule, onto a Suite2p trace so B0 remains context and B1/B2 scoring uses physical full-trace frames.
+- `remap_stimulus_tables_to_frame_grid`: Experiment-log fallback: remap block-relative log times onto an equal-block trace grid at the nominal frame rate.
+- `map_stimulus_context_to_trace_grid`: Map a resolved session context onto a Suite2p trace using its ScanImage-recorded timing (`timing_source = scanimage_recorded`), else the experiment-log fallback with a warning; never the planned schedule.
+
+## `codeants_2pf_hcr.stimulus_timing`
+
+- `read_scanimage_frame_timing`: Read per-page timestamps, the acquisition trigger and stimulus aux (`auxTrigger0`) onsets from one raw ScanImage TIFF's headers.
+- `plane_frame_times`: Acquisition time of every averaged plane frame, mirroring resonant preprocessing (`write_resonant_streaming`).
+- `build_recorded_stimulus_timing`: Match aux onsets 1:1 to logged stimuli per block, fit log→ScanImage clocks, anchor to the trigger, and place every stimulus on the trace grid.
+- `scanimage_time_to_trace_frame`: Fractional trace frame of ScanImage times within one block (volume-centre interpolation, block-local extrapolation).
+- `recorded_timing_paths`, `load_recorded_stimulus_timing`: Canonical per-session table locations under `03_analysis/functional/stimulus_timing/`; loading raises on partial tables.
+- `validate_recorded_timing_against_log`: Reject tables whose log hash, trial list or onsets disagree with the log being scored.
+- `session_raw_tiffs`, `write_recorded_stimulus_timing`: Resolve a session's raw TIFFs (renamed files by acquisition number) and write the tables with hashed provenance (`tools/extract_stimulus_timing.py`).
 
 ## `codeants_2pf_hcr.activity`
 

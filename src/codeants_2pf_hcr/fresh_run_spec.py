@@ -15,6 +15,8 @@ import sys
 from .activity import ActivityConfig
 from .context import resolve_func_polarity
 from .single_fish_run import _file_hash, _write_json_atomic
+from .stimulus import discover_functional_sessions
+from .stimulus_timing import recorded_timing_paths
 
 
 WRITERS = (
@@ -71,11 +73,15 @@ def build_fresh_run_spec(*, fish_id: str, data_root: Path, repo_root: Path,
     aligned = fish / "03_analysis/confocal/aligned"
     masks = sorted(p for p in visible_glob(aligned, "*_cp_masks_in_2p_labels_uint16.tif") if is_visible_path(p))
     sidecars = [Path(str(p).replace("_labels_uint16.tif", "_warp_meta.json")) for p in masks]
+    # ScanImage-recorded stimulus timing (tools/extract_stimulus_timing.py): the early screen and
+    # scoring read it, so it is a required, hash-pinned input of both writers.
+    timing = [path for session in discover_functional_sessions(fish, fish_id)
+              for path in recorded_timing_paths(fish, fish_id, session["session_label"]).values()]
     caches = [] if ncc_cache_source is None else [ncc_cache_source / name for name in ("ncc_bestz_by_plane.json", "ncc_scale_by_fish.json")]
-    required = [anatomy, labels, metadata, matching, drift, *motion, *suite, *raw_metadata, *masks, *sidecars, *caches]
+    required = [anatomy, labels, metadata, matching, drift, *motion, *suite, *raw_metadata, *timing, *masks, *sidecars, *caches]
     missing = [str(p) for p in required if not p.is_file()]
-    if missing or not masks or not raw_metadata:
-        raise ValueError(f"Missing fresh-run inputs: {missing}; masks={len(masks)}, metadata={len(raw_metadata)}")
+    if missing or not masks or not raw_metadata or not timing:
+        raise ValueError(f"Missing fresh-run inputs: {missing}; masks={len(masks)}, metadata={len(raw_metadata)}, timing={len(timing)}")
     polarity, source = resolve_func_polarity(fish_id, matching, fish_dir=fish)
     if polarity not in {"north", "south"}:
         raise ValueError("Functional orientation is unresolved")
@@ -129,8 +135,9 @@ def build_fresh_run_spec(*, fish_id: str, data_root: Path, repo_root: Path,
     for i, writer in enumerate(writers):
         name = f"{(i+1)*10:03}-{writer}"
         inputs = [anatomy, labels, matching, metadata, drift, spatial_manifest]
-        if i == 1: inputs += motion + suite + raw_metadata
+        if i == 1: inputs += motion + suite + raw_metadata + timing
         if i in {3, 6, 7}: inputs += suite
+        if i == 7: inputs += raw_metadata + timing
         if i == 2: inputs += [bundle / p.name for p in caches]
         if i == 5: inputs += masks + sidecars
         if writer == ACCEPTED_MIDLINE_WRITERS[0]: inputs += [midline_decision_path]
@@ -162,7 +169,7 @@ def build_fresh_run_spec(*, fish_id: str, data_root: Path, repo_root: Path,
                "environment": {"MPLBACKEND": "Agg", "PYTHONHASHSEED": "0", "ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS": "1", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
                "native_production": {"mode": "fresh", "reuse_stages": []},
                "accepted_choices": {"functional_polarity": polarity, "functional_polarity_source": source, "eligible_planes": list(plane_indices), "temporal_drift_basis": str(drift), "hcr_masks": "provisional approximate overview; manual identity merge pending", "midline_gate": "accepted" if midline_decision_path is not None else "review_required", **({"midline_decision_path": str(midline_decision_path)} if midline_decision_path is not None else {})},
-               "scientific_parameters": params, "provenance_pins": [{"name": p.name, "path": str(p), "sha256": _file_hash(p)} for p in [metadata, matching, drift, spatial_manifest, *raw_metadata, *masks, *sidecars, *[bundle / p.name for p in caches], *([midline_decision_path] if midline_decision_path is not None else [])]],
+               "scientific_parameters": params, "provenance_pins": [{"name": p.name, "path": str(p), "sha256": _file_hash(p)} for p in [metadata, matching, drift, spatial_manifest, *raw_metadata, *timing, *masks, *sidecars, *[bundle / p.name for p in caches], *([midline_decision_path] if midline_decision_path is not None else [])]],
                "review_gate": {"status": "review_required", "reason": ("Midline accepted from a hash-bound logbook decision; laterality, identity-functional results and final figures require review." if midline_decision_path is not None else "Anatomy Z and registration QC plus proposed midlines require visual review; laterality is not accepted by this job.")}, "stages": stages}
     _write_json_atomic(spec_path, payload)
     return payload

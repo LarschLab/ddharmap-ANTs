@@ -178,6 +178,23 @@ class StimulusTests(unittest.TestCase):
         self.assertTrue(np.isfinite(sem[0]))
         self.assertTrue(np.isnan(sem[1]))
 
+    def test_untokened_later_round_log_is_not_used_for_round_one(self) -> None:
+        # L765_f06: round 2's log carries no r2 token; only its metadata does.
+        with TemporaryDirectory() as tmpdir:
+            meta = Path(tmpdir) / "fish" / "01_raw" / "2p" / "metadata"
+            meta.mkdir(parents=True)
+            for name in (
+                "2026-05-13-1550_fL765_f06_experiment_log.csv",
+                "2026-05-13-1550_fL765_f06_metadata.csv",
+                "2026-05-13-1645_fL765_f06_experiment_log.csv",
+                "2026-05-13-1645_fL765_f06_metadata.csv",
+                "2026-05-13-1645_fL765_f06_r2_metadata.csv",
+            ):
+                (meta / name).write_text("event,timestamp\nB0_start,0\n")
+            fish_dir = Path(tmpdir) / "fish"
+            self.assertEqual(find_experiment_log(fish_dir, "L765_f06", session_label="r1").name, "2026-05-13-1550_fL765_f06_experiment_log.csv")
+            self.assertEqual(find_experiment_log(fish_dir, "L765_f06", session_label="r2").name, "2026-05-13-1645_fL765_f06_experiment_log.csv")
+
     def test_resolve_plane_stimulus_contexts_uses_preprocessing_session_planes(self) -> None:
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -219,6 +236,44 @@ class StimulusTests(unittest.TestCase):
             self.assertEqual(contexts[5]["frame_rate"], 4.0)
             self.assertEqual(contexts[0]["df_stim"].loc[0, "type"], "LLB")
             self.assertEqual(contexts[5]["df_stim"].loc[0, "type"], "RLC")
+
+    def test_override_attaches_recorded_timing_only_for_a_matching_session_log(self) -> None:
+        import gzip
+
+        with TemporaryDirectory() as tmpdir:
+            fish_id = "L758_f02"
+            fish_dir = Path(tmpdir) / fish_id
+            meta_dir = fish_dir / "01_raw" / "2p" / "metadata"
+            preproc_dir = fish_dir / "02_reg" / "00_preprocessing" / "2p_functional" / "01_individualPlanes"
+            timing_dir = fish_dir / "03_analysis" / "functional" / "stimulus_timing"
+            for folder in (meta_dir, preproc_dir, timing_dir):
+                folder.mkdir(parents=True)
+            for token in ("", "_r2"):
+                (meta_dir / f"2026_f{fish_id}{token}_metadata.csv").write_text("parameter,value\nframerate,2.0\n")
+                (meta_dir / f"2026_f{fish_id}{token}_experiment_log.csv").write_text(
+                    "event,timestamp\nB1_start,0\nB1_stim1_LLB,1\nB1_poststim1_pause,3\nB1_end,4\n"
+                )
+            (preproc_dir / f"{fish_id}_preprocessing_metadata.json").write_text(json.dumps({"sessions": [
+                {"session_label": "r1", "output_planes": [0, 1]}, {"session_label": "r2", "output_planes": [5, 6]}]}))
+            for label in ("r1", "r2"):
+                stem = timing_dir / f"{fish_id}_{label}_recorded_stimulus_timing"
+                Path(f"{stem}_blocks.csv").write_text("block\nB1\n")
+                Path(f"{stem}_stimuli.csv").write_text("block\nB1\n")
+                with gzip.open(f"{stem}_volumes.csv.gz", "wt") as handle:
+                    handle.write("block\nB1\n")
+                Path(f"{stem}_provenance.json").write_text("{}")
+            r1_log = meta_dir / f"2026_f{fish_id}_experiment_log.csv"
+            r1_meta = meta_dir / f"2026_f{fish_id}_metadata.csv"
+
+            explicit = resolve_plane_stimulus_contexts(fish_dir=fish_dir, fish_id=fish_id, plane_indices=[0], experiment_log_csv=r1_log)
+            self.assertEqual(explicit[0]["session_label"], "r1")
+            self.assertIsNotNone(explicit[0]["recorded_stimulus_timing"])
+            # A metadata-only override picks its log without a session: no recorded timing.
+            meta_only = resolve_plane_stimulus_contexts(fish_dir=fish_dir, fish_id=fish_id, plane_indices=[0], experiment_meta_csv=r1_meta)
+            self.assertIsNone(meta_only[0].get("recorded_stimulus_timing"))
+            # Planes from two sessions cannot share one session's timing.
+            mixed = resolve_plane_stimulus_contexts(fish_dir=fish_dir, fish_id=fish_id, plane_indices=[0, 5], experiment_log_csv=r1_log)
+            self.assertIsNone(mixed[0].get("recorded_stimulus_timing"))
 
     def test_session_log_lookup_ignores_hidden_csv_sidecars(self) -> None:
         with TemporaryDirectory() as tmpdir:

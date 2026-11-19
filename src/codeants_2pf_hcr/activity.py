@@ -523,8 +523,7 @@ def _build_activity_stimulus_context(
     response_frames = int(round(float(cfg.response_window_sec) * float(fps)))
     if response_frames <= 0:
         raise ValueError("response_window_sec must be positive")
-    # The planned acquisition grid and mapped raw log may have different block offsets.
-    # Preserve the measured pause duration, but anchor it to the same onset used for scoring.
+    # Preserve the measured pause duration, anchored to the same onset used for scoring.
     prestim_trial_windows = []
     for _, stimulus in df_stim.iterrows():
         key = (str(stimulus["block"]), int(stimulus["stim_idx"]))

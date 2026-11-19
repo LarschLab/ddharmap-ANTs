@@ -3203,6 +3203,24 @@ def compare_single_fish_legacy_baseline(
     }
 
 
+def _recorded_stimulus_timing_check(table: Any, column: str, stage: str) -> StageCheckRecord:
+    """Fail a production stage whose stimulus windows were not placed with ScanImage-recorded timing."""
+    values = table[column].tolist() if table is not None and column in table else []
+    sources = sorted({"missing" if str(value) in {"nan", "None", "<NA>", ""} else str(value) for value in values})
+    ok = sources == ["scanimage_recorded"]
+    return StageCheckRecord(
+        label=f"{stage} recorded stimulus timing",
+        status="pass" if ok else "fail",
+        detail=(
+            "Stimulus windows must come from ScanImage-recorded aux onsets "
+            "(tools/extract_stimulus_timing.py); the planned schedule drifts up to ~3 s and the "
+            "experiment-log fallback assumes equal blocks at the nominal frame rate."
+        ),
+        expected="scanimage_recorded for every session",
+        observed=",".join(sources) or "missing",
+    )
+
+
 def _score_activity_bpi_audit_inputs(paths: PipelinePaths) -> tuple[ManifestPathRecord, ...]:
     control_dir = _score_control_dir(paths)
     return (
@@ -3215,6 +3233,12 @@ def _score_activity_bpi_audit_inputs(paths: PipelinePaths) -> tuple[ManifestPath
         describe_glob(paths.raw_2p_metadata_dir, "*experiment_log*.csv", label="experiment log CSVs"),
         describe_glob(paths.raw_2p_metadata_dir, "*metadata*.csv", required=False, label="experiment metadata CSVs"),
         describe_glob(paths.raw_2p_metadata_dir, "*planned_schedule*.csv", required=False, label="planned stimulus schedule CSVs"),
+        describe_glob(
+            paths.functional_dir / "stimulus_timing",
+            "*_recorded_stimulus_timing_*",
+            required=False,
+            label="ScanImage-recorded stimulus timing tables",
+        ),
         describe_glob(
             paths.functional_preproc_dir,
             "**/*preprocessing_metadata.json",
@@ -4626,6 +4650,12 @@ def run_single_fish_score_activity_bpi_stage(
         describe_glob(paths.raw_2p_metadata_dir, "*metadata*.csv", required=False, label="experiment metadata CSVs"),
         describe_glob(paths.raw_2p_metadata_dir, "*planned_schedule*.csv", required=False, label="planned stimulus schedule CSVs"),
         describe_glob(
+            paths.functional_dir / "stimulus_timing",
+            "*_recorded_stimulus_timing_*",
+            required=False,
+            label="ScanImage-recorded stimulus timing tables",
+        ),
+        describe_glob(
             paths.functional_preproc_dir,
             "**/*preprocessing_metadata.json",
             required=False,
@@ -4729,7 +4759,9 @@ def run_single_fish_score_activity_bpi_stage(
                 observed=stim_source or "missing",
             )
         )
-        if stim_source != "precomputed":
+        timing_check = _recorded_stimulus_timing_check(result.get("df_stim"), "trace_grid_timing_source", "score-activity-bpi")
+        checks.append(timing_check)
+        if stim_source != "precomputed" and timing_check.status == "pass":
             table_outputs = (
                 (result.get("detail_df"), output_paths[0]),
                 (result.get("scored_bpi_df"), output_paths[1]),
@@ -7721,6 +7753,7 @@ def run_prepare_functional_reference_stacks_stage(
                             for value in source_df[column].dropna().astype(str).unique()
                             if str(value).strip()
                         )
+            diagnostic_inputs.extend(sorted(visible_glob(paths.functional_dir / "stimulus_timing", "*_recorded_stimulus_timing_*")))
             diagnostic_summary = {
                 "suite2p_plane_count": int(len(suite2p_result["suite2p_by_ref_idx"])),
                 "trace_summary_row_count": int(len(diagnostic.get("trace_df", ()))),
@@ -7767,6 +7800,7 @@ def run_prepare_functional_reference_stacks_stage(
                     observed=str(sum(1 for path in diagnostic_outputs if path.exists())),
                     expected=str(len(diagnostic_outputs)),
                 ),
+                _recorded_stimulus_timing_check(diagnostic.get("source_df"), "stimulus_timing_source", "[23c] early screen"),
             )
             if run_23c
             else ()

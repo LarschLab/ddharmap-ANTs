@@ -201,7 +201,9 @@ class Suite2pStimulusDiagnosticTests(unittest.TestCase):
             self.assertEqual(set(result["trace_df"]["session_label"]), {"r1", "r2"})
             self.assertEqual(result["full_session_heatmap_rows"]["session_label"].tolist(), ["r1", "r2", "r2"])
 
-    def test_diagnostic_uses_planned_schedule_rest_block_for_full_session_heatmap(self) -> None:
+    def test_diagnostic_ignores_planned_schedule_timing_and_uses_logged_onsets(self) -> None:
+        # Presentation drifts behind the plan, so a schedule that
+        # disagrees with the log (stimuli planned 1 s later here) must not move windows.
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             fish_id = "L758_f03"
@@ -233,12 +235,12 @@ class Suite2pStimulusDiagnosticTests(unittest.TestCase):
                 "trigger,B0_end,10,0,10,,0,\n"
                 "trigger,B1_start,10,0,10,,1,\n"
                 "prestim_pause,Trial 1 pre-pause,10,2,12,0,1,WFCl\n"
-                "stimulus,WFCl,12,2,14,0,1,WFCl\n"
+                "stimulus,WFCl,13,2,15,0,1,WFCl\n"
                 "poststim_pause,Trial 1 post-pause,14,2,16,0,1,WFCl\n"
                 "trigger,B1_end,20,0,20,,1,\n"
                 "trigger,B2_start,20,0,20,,2,\n"
                 "prestim_pause,Trial 2 pre-pause,20,2,22,1,2,RLC\n"
-                "stimulus,RLC,22,2,24,1,2,RLC\n"
+                "stimulus,RLC,23,2,25,1,2,RLC\n"
                 "poststim_pause,Trial 2 post-pause,24,2,26,1,2,RLC\n"
                 "trigger,B2_end,30,0,30,,2,\n"
             )
@@ -267,7 +269,7 @@ class Suite2pStimulusDiagnosticTests(unittest.TestCase):
             )
 
             source = result["source_df"].iloc[0]
-            self.assertEqual(source["stimulus_timing_source"], "planned_schedule")
+            self.assertEqual(source["stimulus_timing_source"], "experiment_log")
             self.assertEqual(source["n_blocks"], 3)
             self.assertEqual(source["frames_per_block"], 10)
             block_starts = result["full_session_block_starts"]

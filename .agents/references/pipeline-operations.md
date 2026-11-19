@@ -23,6 +23,16 @@ Prefer a frozen replay for changes that leave registration and geometry unchange
 - Freezes on exFAT must use `--protection read-only-image`. Mount the image at `/Volumes/<image name>` before launching, and again after a reboot.
 - The recipe builder used so far is an out-of-repo script (`~/codeants_validation_scripts/build_replay.py`). A package-owned downstream-only builder option is open work.
 
+## Prerequisite: recorded stimulus timing
+
+Before any run that scores responses (fresh or frozen replay), extract the fish's ScanImage-recorded stimulus timing once:
+
+```bash
+PYTHONPATH=src ~/miniforge3/envs/cellMatching/bin/python tools/extract_stimulus_timing.py --fish-id <fish> --fish-dir <data_root>/<fish> [--raw-functional-dir <NAS raw folder>]
+```
+
+It reads only TIFF headers (~25 s per raw file; a NAS copy works) and writes `03_analysis/functional/stimulus_timing/`. Run specs pin these tables as inputs of the early screen and scoring writers, and both stages fail without them. See `activity-semantics.md` ("Stimulus timing authority").
+
 ## Launch and read results
 
 - macOS on exFAT writes `._*` AppleDouble sidecars (for example, provenance xattrs); operational scans must use `codeants_2pf_hcr.paths.visible_glob`, `visible_rglob`, or `visible_iterdir` to ignore them and `.DS_Store`. Literal freeze archives deliberately preserve sidecars.

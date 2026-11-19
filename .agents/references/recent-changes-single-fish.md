@@ -1,5 +1,20 @@
 # Recent Changes - Single-Fish Workflow
 
+## 2026-11-19 — Response windows from ScanImage-recorded stimulus timing; L765_f06 r1 log fix
+
+Problem: `map_stimulus_context_to_trace_grid` scored windows on the planned schedule. Presentation is frame-locked and chained (each phase starts after the previous one's last flip), so real phases run ~0.32 % longer than planned and the last trial of a block starts ~3 s late. Windows of late trials were up to 3.5 s too early. The experiment-log (Python) clock and ScanImage agree within 0.25 ms after a linear fit (~8 ppm); the log's `B*_start` is written after the 50 ms acquisition pulse.
+
+Code (branch `claude/recorded-stimulus-timing`):
+- New `stimulus_timing.py` + `tools/extract_stimulus_timing.py`: reads raw TIFF headers (page timestamps, `auxTrigger0` onsets), reconstructs averaged plane-frame times as resonant preprocessing does, matches aux to logged trials per block, fits log→ScanImage, anchors the logged block start 0–200 ms after the trigger, and writes `03_analysis/functional/stimulus_timing/<fish>_<session>_recorded_stimulus_timing_{blocks,stimuli,volumes,provenance}` with log and preprocessing hashes.
+- The mapper uses these tables (volume-centre time; planes differ by ≤ ±0.2 s) and validates them against the current log and preprocessing metadata; fallback = experiment log at nominal fps with a warning. The planned schedule is no longer a timing source.
+- Score and `[23c]` stages fail a `recorded stimulus timing` check without recorded timing; the scorer writes nothing then. Run specs pin the timing tables as inputs of both writers.
+- `find_experiment_log`: an untokened log that is another round's `_rN_metadata` companion is excluded. Old code scored L765_f06 r1 (planes 0–4) with round 2's log: 36/40 trials had the wrong stimulus label in canonical outputs.
+- Codex reviewed in four rounds (provenance in run specs, override sessions, stale/partial tables, mandatory hashes, current preprocessing metadata); all fixed.
+
+Data: timing tables extracted for L765_f02, L758_f07, L765_f05, L765_f06 and L765_f04 (f04 r2 raw read from the NAS); worst fit residual 0.17 ms. Read-only re-score (same traces and scorer): timing-only responders 1,818 → 2,073, one lost, BPI r = 0.996; L765_f06 r1 42 → 149 with BPI r = −0.27 (old labels wrong). Canonical outputs are unchanged until the replay13 frozen replay (native fish) and an f04 decision.
+
+Open: production replay13 (`~/codeants_validation_scripts/build_replay13.py`, `queue_replay13.zsh`); L765_f04 isolated run needs the timing tables copied into its isolated tree; `find_metadata_csv` still picks the latest untokened metadata (f06 r1; framerate identical, no effect now); per-plane exact timing is used in the pass-vs-repulse analysis but not in scoring.
+
 ## 2026-10-14 — Hessian valley subtraction becomes the default Cellpose input
 
 Danin adopted Hessian-input segmentation after the blinded ex vivo review (wikiLogbook `2026-10-07_elavl3-hcr-nuclear-boundary-channel` datasets 04–06).

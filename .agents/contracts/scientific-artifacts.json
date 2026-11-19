@@ -390,7 +390,7 @@
       "authoritative_sources": [
         "raw Suite2p fluorescence arrays",
         "session-specific raw stimulus logs",
-        "planned_schedule.csv block semantics",
+        "ScanImage-recorded stimulus timing tables (03_analysis/functional/stimulus_timing; planned schedule is not a timing source since 2026-11-19)",
         "score-activity-bpi full-trace window mapping"
       ],
       "population": "All Suite2p-classified cells across every functional plane in the selected fish and run.",

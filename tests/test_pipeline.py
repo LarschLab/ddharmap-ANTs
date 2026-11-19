@@ -1029,7 +1029,7 @@ def test_prepare_functional_reference_stacks_stage_can_persist_23c_qc(
             output_paths[name] = str(path)
         return {
             "out_paths": output_paths,
-            "source_df": pd.DataFrame([{"log_path": str(fish_dir / "raw-log.csv")}]),
+            "source_df": pd.DataFrame([{"log_path": str(fish_dir / "raw-log.csv"), "stimulus_timing_source": "scanimage_recorded"}]),
             "trace_df": pd.DataFrame([{"plane_idx": 0}]),
             "full_session_heatmap_rows": pd.DataFrame([{"plane_idx": 0}]),
         }
@@ -1055,6 +1055,16 @@ def test_prepare_functional_reference_stacks_stage_can_persist_23c_qc(
     assert manifest.parameters["early_response_qc"]["suite2p_plane_count"] == 1
     assert any(record.label == "early Suite2p response QC artifact" for record in manifest.outputs)
     assert any(check.label == "early Suite2p response QC outputs" and check.status == "pass" for check in manifest.checks)
+    assert any(check.label == "[23c] early screen recorded stimulus timing" and check.status == "pass" for check in manifest.checks)
+
+
+def test_recorded_stimulus_timing_check_fails_without_scanimage_timing() -> None:
+    from codeants_2pf_hcr.pipeline import _recorded_stimulus_timing_check
+
+    mixed = pd.DataFrame({"src": ["scanimage_recorded", "experiment_log"]})
+    assert _recorded_stimulus_timing_check(mixed, "src", "stage").status == "fail"
+    assert _recorded_stimulus_timing_check(None, "src", "stage").status == "fail"
+    assert _recorded_stimulus_timing_check(mixed.iloc[:1], "src", "stage").status == "pass"
 
 
 def test_prepare_functional_reference_stacks_stage_discovers_motion_corrected_inputs(tmp_path: Path) -> None:
@@ -4620,6 +4630,7 @@ def test_score_activity_bpi_writer_writes_recomputed_tables_to_custom_pipeline_r
             "detail_df": detail_out,
             "scored_bpi_df": scored_bpi_df,
             "summary_df": summary_df,
+            "df_stim": pd.DataFrame({"trace_grid_timing_source": ["scanimage_recorded"]}),
             "stim_source": str(fish_dir / "01_raw" / "2p" / "metadata" / f"{fish_dir.name}_experiment_log.csv"),
         }
 

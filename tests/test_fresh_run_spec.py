@@ -23,6 +23,14 @@ def test_shared_recipe_pins_r2_and_has_no_frozen_or_midline_acceptance(tmp_path,
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fixture")
     (old.data_root / "matchingMetadata.csv").write_text("fixture")
+    import json
+    (fish / "02_reg/00_preprocessing/2p_functional/01_individualPlanes/L765_f05_preprocessing_metadata.json").write_text(
+        json.dumps({"sessions": [{"session_label": "r2", "output_planes": list(range(5, 10))}]}))
+    timing_dir = fish / "03_analysis/functional/stimulus_timing"
+    timing_dir.mkdir(parents=True)
+    timing = [timing_dir / f"L765_f05_r2_recorded_stimulus_timing_{part}" for part in ("blocks.csv", "stimuli.csv", "volumes.csv.gz", "provenance.json")]
+    for path in timing:
+        path.write_text("fixture")
     from codeants_2pf_hcr import suite2p_provenance
     monkeypatch.setattr(suite2p_provenance, "check_suite2p_input_provenance", lambda **kwargs: {"status": "pass"})
     manifest = fish / "02_reg/00_preprocessing/spatial_preprocessing_manifest.json"
@@ -46,6 +54,10 @@ def test_shared_recipe_pins_r2_and_has_no_frozen_or_midline_acceptance(tmp_path,
                                         run_id="test", spec_path=target, plane_indices=tuple(range(5, 10)), ncc_cache_source=cache)
     parsed = load_run_spec(target)
     assert len(parsed.stages) == 18
+    # The early screen (stage 1) and scoring (stage 7) depend on the recorded stimulus timing.
+    for index in (1, 7):
+        assert {str(path) for path in timing} <= set(parsed.stages[index].inputs)
+    assert {str(path) for path in timing} <= {pin["path"] for pin in payload["provenance_pins"]}
     assert payload["native_production"] == {"mode": "fresh", "reuse_stages": []}
     assert "materialize-anatomy-midline" not in {s.command[2] for s in parsed.stages}
     assert payload["accepted_choices"]["midline_gate"] == "review_required"
