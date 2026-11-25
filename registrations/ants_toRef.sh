@@ -17,7 +17,8 @@ WALL_TIME="24:00:00"
 MAIL_TYPE="${MAIL_TYPE:-END,FAIL}"
 MAIL_USER="${MAIL_USER:-danin.dharmaperwira@unil.ch}"
 
-# CLI flags (supported: --dry-run / -n, --syn-only, --identity-init)
+# CLI flags (supported: --dry-run / -n, --syn-only, --identity-init, --mem=<auto|NNG>)
+# --mem=auto sizes each manifest row's --mem from its image voxel counts (see size_mem_for_row).
 DRY_RUN=0
 SYN_ONLY="${SYN_ONLY:-0}"
 INIT_MODE="${INIT_MODE:-com}"  # com | identity (syn-only implies identity)
@@ -26,6 +27,7 @@ for arg in "$@"; do
     --dry-run|-n) DRY_RUN=1 ;;
     --syn-only) SYN_ONLY=1; INIT_MODE="identity" ;;
     --identity-init) INIT_MODE="identity" ;;
+    --mem=*) MEM="${arg#--mem=}" ;;
     *) ;;  # ignore unknown args to keep things simple
   esac
 done
@@ -63,6 +65,9 @@ if [[ -z "$FOUND_MANIFEST" ]]; then
   [[ -f "$REF_AVG_2P" ]] || { echo "ERROR: Average 2P reference not found: $REF_AVG_2P"; exit 2; }
 fi
 
+if [[ "$PARTITION" == "test" && "${MEM:-}" == "auto" ]]; then
+  echo "NOTE: --mem=auto ignored in test mode (runs interactively, no Slurm memory request)."
+fi
 if [[ "$PARTITION" == "test" ]]; then
   QUEUE="interactive"; CPUS=1; MEM="8G"; TIME="00:30:00"
   echo "==> TEST mode: interactive (1 CPU, 8G, 30m)"
@@ -370,8 +375,10 @@ sanitize_tag() {
   printf '%s' "$1" | tr -c 'A-Za-z0-9_' '_'
 }
 
-# Write a resolved manifest for provenance
-if [[ -n "${MANIFEST_ROW}" ]]; then
+# Write a resolved manifest for provenance (not when only resolving paths for --mem=auto)
+if [[ -n "${RESOLVE_ONLY:-}" ]]; then
+  RESOLVED=/dev/null
+elif [[ -n "${MANIFEST_ROW}" ]]; then
   RESOLVED="$SCRATCH_BASE/experiments/_jobs/manifest_resolved_row${MANIFEST_ROW}_$(date +%Y%m%d_%H%M%S)_${SLURM_JOB_ID:-local}.csv"
 else
   RESOLVED="$SCRATCH_BASE/experiments/_jobs/manifest_resolved_$(date +%Y%m%d_%H%M%S).csv"
@@ -432,6 +439,11 @@ if [[ -n "${MANIFEST_CSV}" && -f "${MANIFEST_CSV}" ]]; then
         FIX="$(resolve_role_path "$fixed_fish" "$local_frole" || true)"
         fixed_bucket="$fixed_fish"
       fi
+    fi
+
+    if [[ -n "${RESOLVE_ONLY:-}" ]]; then
+      printf 'RESOLVED_PATHS\t%s\t%s\n' "$FIX" "$MOV"
+      continue
     fi
 
     echo "----- Row $row -----"
@@ -496,6 +508,11 @@ if [[ -n "${MANIFEST_CSV}" && -f "${MANIFEST_CSV}" ]]; then
 
   echo "Resolved manifest written: $RESOLVED"
   exit 0
+fi
+
+if [[ -n "${RESOLVE_ONLY:-}" ]]; then
+  echo "ERROR: RESOLVE_ONLY needs a readable manifest: ${MANIFEST_CSV}" >&2
+  exit 1
 fi
 
 # ---------- Legacy interactive fallback (2P -> avg_2p) ----------
@@ -571,6 +588,74 @@ PY
 
 chmod +x "$JOB"
 
+# --mem=auto: request memory from the larger of the fixed/moving voxel counts.
+# Calibration (ANTs 2.6.2, register_pair recipe, Curnagl 2026-11): peak RAM ~0.3 GiB per
+# million voxels (DAPI 92.8 Mvox -> 27 GiB; L989 2P 56.8 Mvox -> 15 GiB), independent of
+# thread count. Request = 1.5 x expected peak, rounded up to a tier; minimum 32G.
+MEM_GIB_PER_MVOX=0.3
+MEM_SAFETY=1.5
+MEM_TIERS="32 48 64 96 128 192 256 384"
+
+size_mem_for_row() {
+  # Resolve the row exactly as the job will (same script, same working directory).
+  local row="$1" out fix mov
+  if ! out="$(cd "$JOB_CHDIR" && RESOLVE_ONLY=1 MANIFEST_ROW="$row" bash "$JOB")"; then
+    echo "ERROR: --mem=auto: path resolution failed for row $row" >&2; return 1
+  fi
+  IFS=$'\t' read -r _ fix mov < <(printf '%s\n' "$out" | grep -m1 $'^RESOLVED_PATHS\t') || true
+  for f in "$fix" "$mov"; do
+    [[ -n "$f" ]] && ( cd "$JOB_CHDIR" && [[ -f "$f" ]] ) || {
+      echo "ERROR: --mem=auto: row $row input missing: '${f}'" >&2; return 1; }
+  done
+  (cd "$JOB_CHDIR" && python3 - "$MEM_GIB_PER_MVOX" "$MEM_SAFETY" "$MEM_TIERS" "$fix" "$mov") <<'PY'
+import gzip, struct, sys
+per_mvox, safety, tiers = float(sys.argv[1]), float(sys.argv[2]), [int(x) for x in sys.argv[3].split()]
+
+def n_voxels(path):
+    if path.endswith((".nrrd", ".nhdr")):
+        with open(path, "rb") as f:
+            for line in f.read(65536).split(b"\n"):
+                if line.startswith(b"sizes:"):
+                    n = 1
+                    for v in line.split()[1:]:
+                        n *= int(v)
+                    return n
+        raise SystemExit(f"no 'sizes:' in NRRD header: {path}")
+    if path.endswith((".nii", ".nii.gz")):
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rb") as f:
+            hdr = f.read(348)
+        if struct.unpack("<i", hdr[:4])[0] == 348:
+            endian = "<"
+        elif struct.unpack(">i", hdr[:4])[0] == 348:
+            endian = ">"
+        else:
+            raise SystemExit(f"--mem=auto: not a NIfTI-1 header (NIfTI-2 unsupported): {path}")
+        dim = struct.unpack(endian + "8h", hdr[40:56])
+        n = 1
+        for v in dim[1:1 + dim[0]]:
+            n *= v
+        return n
+    return None  # unknown format (e.g. .tif): caller falls back to the full default
+
+counts = [n_voxels(p) for p in sys.argv[4:]]
+if None in counts:
+    print("FALLBACK unsized-format")
+    raise SystemExit(0)
+mvox = max(counts) / 1e6
+need = per_mvox * mvox * safety
+tier = next((t for t in tiers if t >= need), None)
+if tier is None:
+    raise SystemExit(f"--mem=auto: {mvox:.0f} Mvox needs {need:.0f}G, above the largest tier")
+print(f"{tier}G {mvox:.1f}")
+PY
+}
+
+if [[ "${MEM:-}" == "auto" && -z "${JOB_MANIFEST}" ]]; then
+  echo "ERROR: --mem=auto needs a manifest; pass --mem=<NN>G instead." >&2
+  exit 2
+fi
+
 # Submit or run
 if [[ -n "${JOB_MANIFEST}" ]]; then
   row_ids=()
@@ -616,6 +701,20 @@ if [[ -n "${JOB_MANIFEST}" ]]; then
       ( cd "$JOB_CHDIR" && MANIFEST_ROW="$r" bash "$JOB" )
     done
   else
+    # --mem=auto: size every row before submitting any, so one bad row submits nothing.
+    declare -A row_mems=()
+    if [[ "$MEM" == "auto" ]]; then
+      for r in "${row_ids[@]}"; do
+        sized="$(size_mem_for_row "$r")" || exit 2
+        if [[ "$sized" == FALLBACK* ]]; then
+          row_mems[$r]="256G"
+          echo "Row $r: image format not sizeable -> --mem=256G (default)"
+        else
+          row_mems[$r]="${sized%% *}"
+          echo "Row $r: largest image ${sized#* } Mvox -> --mem=${row_mems[$r]}"
+        fi
+      done
+    fi
     for r in "${row_ids[@]}"; do
       mfish="${row_mfish[$r]:-unknown}"
       mrole="${row_mrole[$r]:-role}"
@@ -627,13 +726,14 @@ if [[ -n "${JOB_MANIFEST}" ]]; then
       limit=$((max_job - ${#suffix}))
       (( limit < 1 )) && limit=1
       job_name="${job_base:0:limit}${suffix}"
+      row_mem="${row_mems[$r]:-$MEM}"
       sbatch \
         --chdir="$JOB_CHDIR" \
         --export=ALL,MANIFEST_ROW="$r" \
         --mail-type="$MAIL_TYPE" \
         --mail-user="$MAIL_USER" \
         -p "$QUEUE" \
-        -N 1 -n 1 -c "$CPUS" --mem="$MEM" \
+        -N 1 -n 1 -c "$CPUS" --mem="$row_mem" \
         -t "$TIME" \
         -J "$job_name" \
         -o "$JOBDIR/ants_to_avg2p_${STAMP}_r${r}.out" \
