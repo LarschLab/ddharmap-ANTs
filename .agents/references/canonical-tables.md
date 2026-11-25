@@ -12,6 +12,7 @@
   - whole-population identity
   - whole-population activity/BPI views after `[50ia]`
   - default figure filtering semantics unless a figure is explicitly HCR-centric
+  - identified-cell activity (geometry-first route, decision 2026-11-25): rows with `has_identity_assigned` and `is_retained_one_per_anatomy_cell`
 - One row per functional ROI (`plane_idx`, `func_label`).
 - `plane_idx` is the original acquisition-plane index, not the position in a
   selected reference list. R2-only planes 5–9 retain those keys. Array/list
@@ -20,6 +21,11 @@
 - Carries geometry match status, identity annotation, and post-`[50ia]` response/BPI fields.
 - This is the default source for whole-population analyses and figure filtering.
 - It is not the candidate universe for HCR-centric identified-cell recovery; label-first HCR exports may intentionally evaluate local candidates outside the ROI-centric one-to-one competition outcome.
+- Geometry-first dedup columns (appended by `assign-hcr-identity`, also the manual-identity gate, since 2026-11-25; `matching.annotate_geometry_first_roi_dedup`). They only flag rows; row count and all other values are unchanged. Ranking is geometry only: largest `selected_overlap_px`, then smallest `selected_dist_um`, then `plane_idx`, then `func_label`. Eligible rows are `has_unique_anat_match` with a numeric `selected_anat_label`.
+  - `session_label`: functional session of `plane_idx` from preprocessing metadata (`stimulus.plane_session_labels`; `single_context` without metadata, `unknown` for unmapped planes).
+  - Session level (same as the multiFish columns): `dedup_group_key`, `dedup_rank_within_session_anat`, `is_multiplane_duplicate_roi`, `is_retained_after_multiplane_dedup` (True for non-eligible rows), `dedup_outcome` (`not eligible` / `retained unique` / `retained best geometry` / `duplicate anatomy label within session`).
+  - Cell level (the counting unit, one ROI per anatomy cell per fish across planes and sessions): `anatomy_cell_dedup_rank` (1 = retained, NA if not eligible), `is_retained_one_per_anatomy_cell` (False for non-eligible rows), `anatomy_cell_dedup_outcome` (`not eligible` / `retained unique` / `retained best geometry` / `duplicate anatomy cell within session` / `duplicate anatomy cell across sessions`, relative to the retained ROI's session).
+  - Stage CSV-shape parity ignores these appended columns only when an older control lacks them; byte parity then warns.
 
 Representative column groups:
 
@@ -79,7 +85,9 @@ Representative column groups:
 - Per-mask `*_matches.csv` and `*_review.csv` retain candidate pairs and explicit quality/radius gate failures. Per-mask `*_final_pairs.csv` contains only good one-to-one pairs passing both gates; the identity writer consumes these final pairs.
 - `assign-hcr-identity/registration/functional_roi_activity_identity.csv` owns the identity-enriched ROI master. `score-activity-bpi` owns the identity-neutral response/BPI detail and scored cells. `export-canonical-tables` takes its ROI identity master from `assign-hcr-identity` and BPI cells/summary from `score-activity-bpi`; it must not replace identity with the score-stage detail table.
 
-## HCR-centric identified-cell tables (non-authoritative for whole-population identity)
+## HCR-centric identified-cell tables (non-authoritative; non-primary for identified-cell activity since 2026-11-25)
+
+These tables keep their schemas and writers, but their selection prefers a responsive candidate. They are a response-aware view, not the source for identified-cell activity inference (see `scientific-policy.md`, geometry-first route). Some consumers still read them; see `current-state.md`.
 
 ### `hcr_activity_status.csv`
 
@@ -98,7 +106,8 @@ Representative column groups:
 ## Concept authorities
 
 - Whole-population identity -> `functional_roi_activity_identity.csv`.
-- Identified-cell activity export -> HCR-centric tables from `[50]`.
+- Identified-cell activity inference -> `functional_roi_activity_identity.csv`, geometry-first route (`has_identity_assigned` & `is_retained_one_per_anatomy_cell`; decision 2026-11-25).
+- Identified-cell activity export -> HCR-centric tables from `[50]`. Non-primary and response-aware since 2026-11-25.
 - Response semantics -> `[50ia]` / activity stage outputs.
 - Geometry matching -> matching stage only.
 - Figure semantics -> canonical tables plus subset filters; never infer identity or response state in plotting code.

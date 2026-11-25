@@ -54,7 +54,7 @@ provenance and pins that spatial manifest before any writer can start.
    - External-BigWarp prep stages `[43]` and `[43b]` are package-owned wrappers with stage-local ANTs imports.
 6. **HCR-centric identified-cell activity mapping** (`[50]`)
    - Builds `hcr_activity_status.csv`, `conf_to_func_pairs_raw.csv`, response-positive `conf_to_func_pairs.csv`.
-   - Owns identified-cell activity export semantics.
+   - Owns identified-cell activity export semantics (non-primary, response-aware since 2026-11-25; identified-cell activity inference uses the ROI master's geometry-first one-ROI-per-anatomy-cell flags).
 7. **ROI-centric whole-population matching** (`[50h] [50i]`)
    - Authoritative ROI↔anatomy matching and identity attachment.
    - Owns geometry matching semantics.
@@ -92,7 +92,8 @@ provenance and pins that spatial manifest before any writer can start.
 ## Concept ownership
 
 - Whole-population identity -> `functional_roi_activity_identity.csv`.
-- Identified-cell activity export -> HCR-centric outputs from `[50]`.
+- Identified-cell activity inference -> `functional_roi_activity_identity.csv` geometry-first route (`has_identity_assigned` & `is_retained_one_per_anatomy_cell`, appended by `assign-hcr-identity`; decision 2026-11-25).
+- Identified-cell activity export -> HCR-centric outputs from `[50]` (non-primary, response-aware since 2026-11-25).
 - Response semantics -> `[50ia]` / activity stage.
 - Geometry matching -> matching stage only.
 - Figure semantics -> downstream table filtering only; figures do not infer identity or response state.

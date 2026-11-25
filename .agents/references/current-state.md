@@ -8,6 +8,7 @@
 
 Keep this section short and current. Dated detail belongs in `recent-changes-single-fish.md`. How to run things is in `pipeline-operations.md`.
 
+- **Identified-cell route (decision 2026-11-25).** Identified-cell activity now uses the geometry-first route: the ROI master's one-to-one match (`has_identity_assigned`) counted once per anatomy cell (`is_retained_one_per_anatomy_cell`). `assign-hcr-identity` (and the manual-identity gate) append `session_label`, the session-level dedup columns and the cell-level columns (`canonical-tables.md`). In memory on the five fish (no tables rewritten): 18,801 matched ROIs; 3,104 session-level duplicates; 1,188 more second-session ROIs removed at the cell level; 14,509 anatomy cells; 575 identity-assigned ROIs → 433 cells. HCR-centric exports remain but are non-primary. **Not done:** no fish has been re-run, so on-disk tables lack the new columns until `assign-hcr-identity` reruns; and these consumers still read the HCR-centric, response-preferring selection: `[56i]` `traces.build_single_fish_motion_auc_plot_tables` (gene groups from `hcr_activity_status.csv` `selected_plane`/`selected_func_label`) → `motion_auc_plot_points.csv` → `[56h]` `plots.analysis._single_fish_56h_traces` and the `[50l]` composite gene panels; `[51]`/`[56]` via `traces.resolve_conf_func_csv_analysis` (`conf_to_func_pairs.csv`); `[50e]`/`[57b]` and the cohort donut/trace builders in `cohort.py`/`plots.analysis` (`hcr_activity_status*.csv`, `conf_to_func_pairs.csv`). Migrating them is a follow-up.
 - **Stimulus timing (2026-11-19).** Response windows now come from ScanImage-recorded aux onsets (`stimulus_timing.py`; extract once per fish with `tools/extract_stimulus_timing.py`), not the planned schedule (up to 3.5 s early). L765_f06 r1 was scored with round 2's log until this fix. Frozen replay `20261119_recorded_stim_timing_replay13` (spec at `298eae9`) promoted this for L765_f02, L758_f07, L765_f05 and L765_f06: all passed, responders 360 / 660 / 289 / 471, every window `scanimage_recorded`. L765_f04 is not re-run (canonical choice open).
 - **Scoring.** Per-stimulus response scoring (`ce9128b`) is approved: LB/RB/LC/RC tests, suppressed and mixed classes, activation-only side tuning, and a `suppression_confidence` label (not a gate). Pooled results are kept as comparison-only `pooled_*` columns.
 - **Early screen.** Danin accepted the shared 16,000-bootstrap `[23b]/[23c]` early screen (2026-10-12). `[23b]` no longer writes the contaminated 50 s summary scalars; early-screen figures use the `[23c]` signed mean AUC.
@@ -53,7 +54,7 @@ Keep this section short and current. Dated detail belongs in `recent-changes-sin
   archive/correct stale acquisition-frame declarations without editing data.
 
 - ROI-centric path (`[50i]`, `[50ia]`, `[50j]`, `[50k]`) is used for authoritative whole-population outputs.
-- HCR-centric identified-cell path (`[50]`, `[50e]`, `[51]`, `[56]`, `[56h]`, `[57]`) remains active for identified-cell activity workflows.
+- HCR-centric identified-cell path (`[50]`, `[50e]`, `[51]`, `[56]`, `[56h]`, `[57]`) is still wired into these figures but is non-primary since 2026-11-25; identified-cell activity inference uses the geometry-first ROI-centric route (see "Where we are").
 - Cohort notebook path (`notebooks/multi_fish_56h_56g.ipynb`) is a downstream multi-fish consumer of single-fish outputs.
 
 ## Cohort authority boundary
@@ -144,8 +145,8 @@ Keep this section short and current. Dated detail belongs in `recent-changes-sin
 - New calcium-preprocessing products carry `02_reg/00_preprocessing/spatial_preprocessing_manifest.json`. Frame declarations are resolved per output: canonical functional products skip orientation, while explicitly declared legacy motion-corrected products receive the direct north=`flipY` or south=`flipX` transform exactly once. Unknown or contradictory frames fail closed. This per-product distinction is required for backfilled fish such as L765_f04, whose May motion-corrected movies predate the canonical preprocessing contract.
 - In-vivo anatomy preprocessing is now owned upstream by the calcium pipeline. `[14a]` passes a manifest-declared uint8 750x750 registration-ready NRRD through without XY/Z/resize duplication. Its historical raw-acquisition transform path remains available only for explicit legacy inputs.
 - Keep path purposes separate:
-  - ROI-centric for whole-population inference
-  - HCR-centric for identified-cell activity reporting/export
+  - ROI-centric for whole-population inference and, geometry-first with one ROI per anatomy cell, for identified-cell activity (decision 2026-11-25)
+  - HCR-centric as a non-primary, response-aware identified-cell export
 - Avoid implicit hybrids in plotting cells.
 - Maintained manual registration and transform entrypoints live under `registrations/`; the retired root compatibility names have been removed. They are orchestration surfaces, not scientific authority.
 - QC notebook `02_functional_registration_qc.ipynb` is restored to its documented read-only functional-to-anatomy registration gate; title and owner-call tests prevent another content swap with early functional activity review.

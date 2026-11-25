@@ -45,7 +45,7 @@ Use repo/vault routing only when the request requires local files, durable updat
 - Figures should filter authoritative tables, not rebuild identity in plotting cells.
 - Accepted high-risk table and figure semantics are executable contracts in `.agents/contracts/scientific-artifacts.json`; update them only with an explicit scientific-change decision.
 - ROI-centric master table is authoritative for whole-population analyses.
-- HCR-centric exports are for identified-cell activity analyses only and must not silently replace ROI-centric authoritative outputs.
+- HCR-centric exports are a non-primary, response-aware identified-cell view and must not silently replace ROI-centric authoritative outputs; identified-cell activity uses the geometry-first ROI-centric route (decision 2026-11-25, `scientific-policy.md`).
 - Consult `.agents/workflows/2pf-hcr-router.md` before opening large notebook regions.
 - Search order:
   - router first, then the smallest relevant reference doc, then `symbol-index.md` or `notebook-stage-map.md` only if needed, then the owning module, then notebook cells

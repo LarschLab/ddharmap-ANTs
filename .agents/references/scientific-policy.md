@@ -61,12 +61,18 @@ Short form: **geometry first, identity second, activity third, figures last**.
 - Starts from the global functional ROI inventory, including Suite2p rows with `iscell=0`.
 - Response classification then separates response-unavailable rows, low-activity/non-threshold-passing rows, and responsive/high-quality signal rows after geometry is fixed.
 
-### HCR-centric (identified-cell activity only)
+### Identified-cell activity: geometry-first route (decision 2026-11-25)
+
+- Identified-cell activity analyses (marker traces, marker BPI, figures) use the ROI-centric one-to-one ROI↔anatomy match in `functional_roi_activity_identity.csv` (`has_identity_assigned`), counted as **one ROI per anatomy cell** (`is_retained_one_per_anatomy_cell`).
+- Rationale: ROI↔anatomy assignment is per plane, so one anatomy cell can be matched in several functional planes 2–5 µm apart and again in the overlapping r1/r2 session; the retained ROI is chosen by geometry only (largest `selected_overlap_px`, then smallest `selected_dist_um`, then plane, then `func_label`). Response is never used to choose a ROI.
+- HCR mask quality gates and the HCR↔anatomy anatomy-radius gate are unchanged.
+- Decision record: wikiLogbook `decisions/2026-11-25_geometry-first-hcr-identity-matching.md` (Danin).
+
+### HCR-centric (non-primary, response-aware)
 
 - Starts from accepted HCR↔anatomy labels, then finds local ROI candidates.
-- Used for identified-cell response status and trace-ready exports.
-- Prioritizes recovering responses for identified labels.
-- Its candidate universe is intentionally label-first and local to identified HCR/anatomy labels; it should not be forced to reuse the ROI-centric one-to-one competition table when that would suppress identified cells of interest.
+- Its selection (`selection_rule = hcr_matched_anat_label_then_local_geometry_prefer_responsive_then_low`) prefers a responsive candidate. It was meant to stop other neurons out-competing HCR cells; preferring responsive ROIs was not intended (Danin, 2026-11-25).
+- Since 2026-11-25 it is **not** the primary route for identified-cell activity inference. The code and its exports (`hcr_activity_status.csv`, `conf_to_func_pairs*.csv`, `hcr_func_candidates.csv`) remain as a response-aware, label-first view; do not use them to infer identified-cell activity.
 - Must not silently replace the ROI-centric authoritative path.
 
 ## HCR label quality and anatomy plausibility
@@ -86,7 +92,7 @@ Short form: **geometry first, identity second, activity third, figures last**.
 
 ## Why this split exists
 
-Historical ROI-first and label-first flows can disagree under competition. ROI-centric remains authoritative for whole-population inference; HCR-centric remains valid for identified-cell activity questions.
+Historical ROI-first and label-first flows can disagree under competition. ROI-centric is authoritative for whole-population inference and, since 2026-11-25, for identified-cell activity (geometry-first route, one ROI per anatomy cell); HCR-centric exports are a non-primary, response-aware view.
 
 ## Modalities and spaces
 
