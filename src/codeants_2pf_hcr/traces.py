@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -38,11 +38,14 @@ def _as_bool_series(series_in: Any) -> pd.Series:
     return s.astype(str).str.strip().str.lower().isin({"1", "true", "t", "yes", "y"})
 
 
+# Identified-cell ROI selection of [51] and the other geometry-first pair consumers (decision 2026-11-25).
+GEOMETRY_FIRST_PAIRS_POLICY = "geometry_first_one_roi_per_anatomy_cell_20261125"
+
+
 @dataclass(frozen=True)
 class TraceExportConfig:
     recompute: bool = True
-    match_policy_version: str = "hcr_anat_first_local_geometry_response_v4_suite2p_gate"
-    conf_func_csv_name: str = "conf_to_func_pairs.csv"
+    match_policy_version: str = GEOMETRY_FIRST_PAIRS_POLICY
     trace_npy_pattern: str = "plane{plane_idx}_dff.npy"
     meta_csv_name: str = "suite2p_dff_traces_meta.csv"
 
@@ -634,13 +637,21 @@ def _compute_laterality_for_auc(roi_side: str | None, stim_side: str | None) -> 
     return "ipsi" if roi_side == stim_side else "contra"
 
 
-def _geometry_first_gene_rois(detail_df: pd.DataFrame) -> pd.DataFrame:
+def geometry_first_gene_rois(detail_df: pd.DataFrame, *, tag: str = "[56i]") -> pd.DataFrame:
     """Return one row per (gene, retained ROI) for identity-assigned anatomy cells.
 
     Uses the ROI master's geometry-first dedup (``is_retained_one_per_anatomy_cell``,
     written by assign-hcr-identity since 2026-11-25), so each identified anatomy cell
     contributes exactly one ROI, chosen by geometry and never by response. Genes come
     from ``identity_label`` split on "/" (a co-labelled cell appears once per gene).
+
+    Args:
+        detail_df: ROI master rows (``functional_roi_activity_identity.csv``).
+        tag: consumer tag used in the error message.
+
+    Returns:
+        Columns ``plane_idx``, ``func_label``, ``gene``, ``response_class``,
+        ``response_is_active``, ``bpi_category``.
 
     Raises:
         RuntimeError: if the master predates the geometry-first dedup columns.
@@ -649,8 +660,8 @@ def _geometry_first_gene_rois(detail_df: pd.DataFrame) -> pd.DataFrame:
     missing = sorted(required - set(detail_df.columns))
     if missing:
         raise RuntimeError(
-            f"[56i] functional_roi_activity_identity.csv lacks {missing}; rerun assign-hcr-identity "
-            "(geometry-first dedup, decision 2026-11-25) before building gene AUC tables."
+            f"{tag} functional_roi_activity_identity.csv lacks {missing}; rerun assign-hcr-identity "
+            "(geometry-first dedup, decision 2026-11-25) before selecting identified-cell ROIs."
         )
     keep = _as_bool_series(detail_df["has_identity_assigned"]) & _as_bool_series(detail_df["is_retained_one_per_anatomy_cell"])
     rois = detail_df.loc[keep, ["plane_idx", "func_label", "identity_label", "response_class", "response_is_active", "bpi_category"]].copy()
@@ -658,6 +669,95 @@ def _geometry_first_gene_rois(detail_df: pd.DataFrame) -> pd.DataFrame:
     rois = rois.explode("gene")
     rois["gene"] = rois["gene"].str.strip()
     return rois[rois["gene"] != ""].reset_index(drop=True)
+
+
+# Columns of the geometry-first gene pairs, in the layout of [50]'s conf_to_func_pairs.csv.
+_GEOMETRY_FIRST_PAIR_MASTER_COLUMNS = {
+    "plane_idx": "plane",
+    "func_label": "func_label",
+    "anat_label": "anat_label",
+    "roi_idx": "roi_idx",
+    "is_active": "is_active",
+    "activity_class": "activity_class",
+    "response_is_active": "response_is_active",
+    "response_class": "response_class",
+    "response_summary_class": "response_summary_class",
+    "bpi_category": "bpi_category",
+    "suite2p_is_cell": "suite2p_is_cell",
+    "suite2p_activity_class": "suite2p_activity_class",
+    "selected_dist_um": "dist_func_anat_um",
+    "selected_overlap_px": "overlap_px_func_anat",
+}
+_GEOMETRY_FIRST_PAIR_HCR_COLUMNS = ["gene", "anat_label", "conf_mask", "conf_label", "conf_labels", "dist_conf_anat_um"]
+
+
+def build_geometry_first_gene_pairs(
+    detail_df: pd.DataFrame, hcr_status_df: pd.DataFrame, *, tag: str = "[geometry-first]"
+) -> pd.DataFrame:
+    """Return identified-cell ROI pairs in the ``conf_to_func_pairs.csv`` layout, chosen geometry-first.
+
+    The ROI for each (gene, anatomy cell) is the ROI master's retained ROI
+    (``geometry_first_gene_rois``), in every response state; callers that want
+    the old response-positive export keep ``response_is_active`` rows. HCR-label
+    fields (``conf_mask``, ``conf_label``, ``conf_labels``, ``dist_conf_anat_um``)
+    are attached from ``hcr_activity_status.csv`` by (gene, anat_label): they
+    describe the HCR label, not the ROI choice.
+
+    Args:
+        detail_df: one fish's ROI master rows.
+        hcr_status_df: the same fish's ``hcr_activity_status.csv`` rows.
+        tag: consumer tag used in error messages.
+
+    Returns:
+        One row per (gene, plane, func_label); ``plane`` is the acquisition plane index.
+
+    Raises:
+        RuntimeError: if the master lacks the dedup columns, or an identified cell
+            has no HCR status row (tables from different runs).
+    """
+    rois = geometry_first_gene_rois(detail_df, tag=tag)[["plane_idx", "func_label", "gene"]]
+    master_cols = [col for col in _GEOMETRY_FIRST_PAIR_MASTER_COLUMNS if col in detail_df.columns]
+    pairs = rois.merge(detail_df[master_cols], on=["plane_idx", "func_label"], how="left", validate="many_to_one")
+    pairs = pairs.rename(columns=_GEOMETRY_FIRST_PAIR_MASTER_COLUMNS)
+    pairs["plane"] = pairs["plane"].astype(int)
+    pairs["func_label"] = pairs["func_label"].astype(int)
+    pairs["anat_label"] = pd.to_numeric(pairs["anat_label"], errors="coerce").astype("Int64")
+    hcr = hcr_status_df[_GEOMETRY_FIRST_PAIR_HCR_COLUMNS].copy()
+    hcr["gene"] = hcr["gene"].astype(str).str.strip()
+    hcr["anat_label"] = pd.to_numeric(hcr["anat_label"], errors="coerce").astype("Int64")
+    pairs = pairs.merge(hcr, on=["gene", "anat_label"], how="left", validate="many_to_one")
+    n_unmatched = int(pairs["conf_label"].isna().sum())
+    if n_unmatched:
+        raise RuntimeError(
+            f"{tag} {n_unmatched} identified (gene, anat_label) cells have no hcr_activity_status.csv row; "
+            "rerun [50] and assign-hcr-identity so both tables come from the same identity run."
+        )
+    pairs["response_is_active"] = _as_bool_series(pairs["response_is_active"])
+    pairs["match_policy_version"] = GEOMETRY_FIRST_PAIRS_POLICY
+    pairs["is_selected_for_analysis"] = True
+    return pairs.reset_index(drop=True)
+
+
+def load_geometry_first_gene_pairs(out_reg: str | Path, *, fish_id: str, tag: str = "[geometry-first]") -> pd.DataFrame:
+    """Read one fish's ROI master and HCR status from ``out_reg`` and build its geometry-first gene pairs.
+
+    See ``build_geometry_first_gene_pairs``; rows of other fish are dropped first.
+    """
+    out_reg_p = Path(out_reg)
+    tables = {}
+    for name in ("functional_roi_activity_identity.csv", "hcr_activity_status.csv"):
+        path = out_reg_p / name
+        if not path.exists():
+            raise RuntimeError(f"{tag} Missing {path}.")
+        table = pd.read_csv(path, low_memory=False)
+        if "fish_id" in table.columns:
+            table = table[table["fish_id"].astype(str) == str(fish_id)].copy()
+        tables[name] = table
+    pairs = build_geometry_first_gene_pairs(
+        tables["functional_roi_activity_identity.csv"], tables["hcr_activity_status.csv"], tag=tag
+    )
+    pairs.insert(0, "fish_id", str(fish_id))
+    return pairs
 
 
 def build_single_fish_motion_auc_plot_tables(
@@ -956,7 +1056,7 @@ def build_single_fish_motion_auc_plot_tables(
     )
     # "All neurons" follows the identified-cell rule (Danin, 2026-11-25): one retained ROI per anatomy
     # cell (geometry-first dedup), so ROIs without an anatomy match and second views of a cell are excluded.
-    gene_rois_df = _geometry_first_gene_rois(detail_side_df)  # also checks the dedup columns exist
+    gene_rois_df = geometry_first_gene_rois(detail_side_df)  # also checks the dedup columns exist
     retained_cell_keys = detail_side_df.loc[
         _as_bool_series(detail_side_df["is_retained_one_per_anatomy_cell"]), ["plane_idx", "func_label"]
     ].drop_duplicates()
@@ -1155,13 +1255,18 @@ def export_suite2p_trace_metadata(
     fish_id: str,
     out_dir: str | Path,
     suite2p_by_ref_idx: dict[int, dict[str, Any]] | None,
-    conf_func_csv: str | Path,
+    out_reg: str | Path,
     config: TraceExportConfig | None = None,
-    gene_from_mask_func: Callable[[str | Path | None], str] | None = None,
 ) -> dict[str, Any]:
+    """Save Suite2p dF/F traces of responsive identified cells ([51]).
+
+    Since 2026-11-25 the ROI per identified cell is geometry-first: the ROI master's
+    retained ROI per identity-assigned anatomy cell (``load_geometry_first_gene_pairs``
+    on ``out_reg``), kept when ``response_is_active`` (the response-positive scope of
+    the former ``conf_to_func_pairs.csv`` input).
+    """
     cfg = config or TraceExportConfig()
     out_dir_path = Path(out_dir)
-    conf_func_path = Path(conf_func_csv)
     meta_path = out_dir_path / cfg.meta_csv_name
     match_policy = str(cfg.match_policy_version)
     empty_meta = pd.DataFrame()
@@ -1205,104 +1310,23 @@ def export_suite2p_trace_metadata(
             "meta_csv": meta_path,
             "meta_df": empty_meta,
         }
-    if not conf_func_path.exists():
-        return {
-            "status": "missing_mapping",
-            "message": f"Missing mapping CSV: {conf_func_path} (run [50] first).",
-            "meta_csv": meta_path,
-            "meta_df": empty_meta,
-        }
-
-    pairs = pd.read_csv(conf_func_path)
-    if "fish_id" in pairs.columns:
-        pairs = pairs[pairs["fish_id"].astype(str) == str(fish_id)].copy()
-    pair_versions = set(pairs.get("match_policy_version", pd.Series(dtype=str)).dropna().astype(str).unique().tolist())
+    pairs = load_geometry_first_gene_pairs(out_reg, fish_id=str(fish_id), tag="[51]")
+    n_identified = len(pairs)
+    pairs = pairs[pairs["response_is_active"]].copy()
     if pairs.empty:
         return {
             "status": "empty_mapping",
-            "message": "Mapping CSV is empty after fish filter.",
+            "message": "[51] No responsive geometry-first identified-cell ROIs.",
             "meta_csv": meta_path,
             "meta_df": empty_meta,
         }
-    if ("match_policy_version" not in pairs.columns) or (match_policy not in pair_versions):
-        return {
-            "status": "stale_mapping",
-            "message": f"[Suite2p] Mapping CSV uses stale matching policy; rerun [50] to regenerate {conf_func_path}.",
-            "meta_csv": meta_path,
-            "meta_df": empty_meta,
-        }
-    required_pair_response_cols = {"response_is_active", "response_class", "response_summary_class"}
-    missing_pair_response_cols = sorted(required_pair_response_cols - set(pairs.columns))
-    if missing_pair_response_cols:
-        return {
-            "status": "missing_response_columns",
-            "message": (
-                f"[Suite2p] Mapping CSV missing response-aware columns {missing_pair_response_cols}; "
-                "rerun [50] after [50ia]."
-            ),
-            "meta_csv": meta_path,
-            "meta_df": empty_meta,
-        }
-    if "func_label" not in pairs.columns:
-        return {
-            "status": "missing_func_label",
-            "message": "Mapping CSV missing func_label; cannot map to Suite2p.",
-            "meta_csv": meta_path,
-            "meta_df": empty_meta,
-        }
-
-    pairs = pairs[pairs["func_label"].notna()].copy()
-    if "plane" in pairs.columns:
-        pairs = pairs[pairs["plane"].notna()].copy()
-        pairs["plane"] = pairs["plane"].astype(int)
-    pairs["func_label"] = pairs["func_label"].astype(int)
-    if pairs.empty:
-        return {
-            "status": "empty_func_mapping",
-            "message": "No functional matches with func_label.",
-            "meta_csv": meta_path,
-            "meta_df": empty_meta,
-        }
-
-    if "gene" not in pairs.columns:
-        if "conf_mask" in pairs.columns and callable(gene_from_mask_func):
-            pairs["gene"] = pairs["conf_mask"].apply(gene_from_mask_func)
-        else:
-            pairs["gene"] = "unknown"
-
-    n_in = len(pairs)
-    if "anat_label" in pairs.columns and pairs["anat_label"].notna().any():
-        pairs = pairs[pairs["anat_label"].notna()].copy()
-        pairs["anat_label"] = pairs["anat_label"].astype(int)
-        pairs["_sort_dist_func"] = pd.to_numeric(
-            pairs.get("dist_func_anat_um", pd.Series(np.nan, index=pairs.index)),
-            errors="coerce",
-        ).fillna(np.inf)
-        pairs["_sort_overlap"] = pd.to_numeric(
-            pairs.get("overlap_px_func_anat", pairs.get("overlap_px", pd.Series(np.nan, index=pairs.index))),
-            errors="coerce",
-        ).fillna(0)
-        pairs["_sort_dist_conf"] = pd.to_numeric(
-            pairs.get("dist_conf_anat_um", pd.Series(np.nan, index=pairs.index)),
-            errors="coerce",
-        ).fillna(np.inf)
-        pairs = pairs.sort_values(
-            ["gene", "anat_label", "_sort_dist_func", "_sort_overlap", "_sort_dist_conf", "plane", "func_label"],
-            ascending=[True, True, True, False, True, True, True],
-        )
-        pairs = pairs.drop_duplicates(subset=["gene", "anat_label"], keep="first")
-        pairs = pairs.drop(columns=["_sort_dist_func", "_sort_overlap", "_sort_dist_conf"])
-    n_after_anat = len(pairs)
-    pairs = pairs.drop_duplicates(subset=["plane", "func_label", "gene"])
-    n_after_roi = len(pairs)
-    n_roi_reuse = int(max(0, n_after_anat - n_after_roi))
 
     out_dir_path.mkdir(parents=True, exist_ok=True)
     meta_rows = []
     plane_messages = []
     for p_idx, plane in suite2p_by_ref_idx.items():
         p_idx = int(p_idx)
-        sub = pairs[pairs["plane"] == p_idx].copy() if "plane" in pairs.columns else pairs.copy()
+        sub = pairs[pairs["plane"] == p_idx].copy()
         if sub.empty:
             continue
         dff = plane.get("dff", None)
@@ -1337,8 +1361,8 @@ def export_suite2p_trace_metadata(
     meta_df["match_policy_version"] = match_policy
     meta_df.to_csv(meta_path, index=False)
     summary = (
-        f"[dedup] mapping rows {n_in} -> {n_after_anat} (gene+anat) -> "
-        f"{n_after_roi} (unique plane+func+gene); reused_roi_rows={n_roi_reuse}"
+        f"[51] geometry-first identified-cell ROIs: {n_identified} (gene, cell) pairs, "
+        f"{len(pairs)} responsive exported"
     )
     saved = f"[Suite2p] saved metadata: {meta_path} (rows={len(meta_df)})"
     log_lines = ([cache_message] if cache_message else []) + [summary] + plane_messages + [saved]
@@ -1357,8 +1381,12 @@ __all__ = [
     "annotate_midline_side",
     "build_single_fish_motion_auc_plot_tables",
     "extract_window_with_padding",
+    "GEOMETRY_FIRST_PAIRS_POLICY",
+    "build_geometry_first_gene_pairs",
     "export_suite2p_trace_metadata",
     "filter_high_confidence_pairs",
+    "geometry_first_gene_rois",
+    "load_geometry_first_gene_pairs",
     "load_midline_context",
     "prepare_pairs_for_unique_cells",
     "resolve_conf_func_csv_analysis",

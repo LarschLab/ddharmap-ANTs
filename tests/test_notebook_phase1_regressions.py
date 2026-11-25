@@ -467,6 +467,16 @@ class NotebookPhase1RegressionTests(unittest.TestCase):
         self.assertNotIn("globals().get('hcr_match_summary_table', None)", cell_56h)
         self.assertIn("effective_motion_window", cell_57)
 
+    def test_cells_51_and_56_take_identified_rois_from_geometry_first_master(self) -> None:
+        source_51 = single_fish_stages._CELL_SOURCE_BY_TAG["51"]
+        source_56 = single_fish_stages._CELL_SOURCE_BY_TAG["56"]
+        self.assertIn("out_reg=OUT_REG", source_51)
+        self.assertNotIn("resolve_conf_func_csv_analysis", source_51)
+        self.assertIn("load_geometry_first_gene_pairs(OUT_REG", source_56)
+        self.assertIn("pairs[pairs['response_is_active']]", source_56)
+        self.assertNotIn("conf_to_func_pairs.csv'", source_56)
+        self.assertNotIn("CONF_FUNC_CSV", source_56)
+
     def test_cell_57a_responsive_identity_donut_uses_package_renderer_only(self) -> None:
         cell = _code_cell_by_tag("57a-responsive-identity-donut")
         self.assertIn(

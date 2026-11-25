@@ -62,7 +62,8 @@
 - `[cohort-56h-donut-grid]` is package-renderer driven via `codeants_2pf_hcr.plots.analysis.render_cohort_56h_status_donut_grid`.
 - `[cohort-56h-donut-grid]` consumes per-fish `hcr_activity_status.csv` and `[50e]` `hcr_activity_status_summary.csv` so unmatched-mask semantics remain consistent with single-fish outputs.
 - `[cohort-50l-donut-row]` is package-renderer driven via `codeants_2pf_hcr.plots.analysis.render_cohort_50l_donut_row`.
-- `[cohort-50l-responsive-identity-donut-row]` is package-renderer driven via `codeants_2pf_hcr.plots.analysis.render_cohort_50l_responsive_identity_donut_row`.
+- `[cohort-50l-responsive-identity-donut-row]` is package-renderer driven via `codeants_2pf_hcr.plots.analysis.render_cohort_50l_responsive_identity_donut_row`; gene membership per responsive ROI comes from each fish's ROI master (geometry-first, 2026-11-25).
+- `[cohort-build]` takes each fish's identified-cell trace ROIs (responsive pairs and low-activity gene ROIs) from its ROI master via `traces.load_geometry_first_gene_pairs` (geometry-first, 2026-11-25), no longer from `conf_to_func_pairs.csv` / `hcr_activity_status.csv`; it raises until `assign-hcr-identity` has written the dedup columns, and trace caches without `identified_roi_policy` are rebuilt.
 - `[cohort-50l-responsive-identity-donut-row]` renderer now lays out fish in a 2-row stagger (`top, bottom, top, bottom`) across columns, leaving unused grid slots blank to reduce outer-label collisions without changing counts/output contracts.
 - `[cohort-50l-responsive-identity-donut-row]` notebook cell exposes manual sizing knobs (`COHORT_50L_RESPONSIVE_IDENTITY_DONUT_SCALE`, `COHORT_50L_RESPONSIVE_IDENTITY_VIEW_SCALE`) passed to renderer (`donut_scale`, `view_limit_scale`); ring widths/radii scale proportionally from `donut_scale`.
 - `multiFish.ipynb` is package-builder driven for Suite2p `[23c]` via `codeants_2pf_hcr.build_cohort_suite2p_23c_stage`.

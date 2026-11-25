@@ -289,7 +289,7 @@ def test_build_single_fish_motion_auc_plot_tables_fails_fast_on_missing_midline(
 
 
 def test_geometry_first_gene_rois_keeps_retained_identified_rois_once_per_gene() -> None:
-    from codeants_2pf_hcr.traces import _geometry_first_gene_rois
+    from codeants_2pf_hcr.traces import geometry_first_gene_rois
 
     detail = pd.DataFrame(
         {
@@ -303,18 +303,145 @@ def test_geometry_first_gene_rois_keeps_retained_identified_rois_once_per_gene()
             "bpi_category": ["bout-responsive"] * 4,
         }
     )
-    out = _geometry_first_gene_rois(detail)
+    out = geometry_first_gene_rois(detail)
     # ROI 2 is not the retained ROI of its cell; ROI 4 has no identity; the co-labelled ROI joins both genes.
     assert sorted(zip(out["gene"], out["func_label"])) == [("cort", 1), ("pth2", 3), ("sst1.1", 1)]
 
 
 def test_geometry_first_gene_rois_requires_dedup_columns() -> None:
-    from codeants_2pf_hcr.traces import _geometry_first_gene_rois
+    from codeants_2pf_hcr.traces import geometry_first_gene_rois
 
     detail = pd.DataFrame({"plane_idx": [0], "func_label": [1], "identity_label": ["pth2"], "has_identity_assigned": [True]})
     try:
-        _geometry_first_gene_rois(detail)
+        geometry_first_gene_rois(detail)
     except RuntimeError as exc:
         assert "rerun assign-hcr-identity" in str(exc)
     else:
         raise AssertionError("expected missing dedup columns to fail")
+
+
+def _write_geometry_first_fixture(out_reg: Path) -> None:
+    """One fish where the HCR-centric selection and the geometry-first ROI master disagree.
+
+    pth2 cell 101: retained ROI 1 (responsive) and a responsive second view, ROI 2 (not retained).
+    sst1.1 cell 102: retained ROI 3 is low activity; ROI 4 (no identity) is a responsive neighbour.
+    sst1.1/cort cell 104: retained ROI 5 (responsive), co-labelled.
+    The decoy HCR-centric exports pick the responsive alternatives ROI 2 and ROI 4 instead.
+    """
+    out_reg.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "fish_id": ["fishA"] * 5,
+            "plane_idx": [0] * 5,
+            "func_label": [1, 2, 3, 4, 5],
+            "roi_idx": [0, 1, 2, 3, 4],
+            "anat_label": [101, 101, 102, np.nan, 104],
+            "identity_label": ["pth2", "pth2", "sst1.1", np.nan, "sst1.1/cort"],
+            "has_identity_assigned": [True, True, True, False, True],
+            "is_retained_one_per_anatomy_cell": [True, False, True, False, True],
+            "response_is_active": [True, True, False, True, True],
+            "response_class": ["bout-responsive", "bout-responsive", "low activity", "both-responsive", "both-responsive"],
+            "response_summary_class": ["Responsive neurons", "Responsive neurons", "Low activity", "Responsive neurons", "Responsive neurons"],
+            "bpi_category": ["bout-responsive", "bout-responsive", "low activity", "both-responsive", "both-responsive"],
+            "selected_dist_um": [1.0, 2.0, 1.5, np.nan, 0.5],
+            "selected_overlap_px": [30, 10, 20, 0, 40],
+        }
+    ).to_csv(out_reg / "functional_roi_activity_identity.csv", index=False)
+    pd.DataFrame(
+        {
+            "fish_id": ["fishA"] * 4,
+            "gene": ["pth2", "sst1.1", "sst1.1", "cort"],
+            "conf_mask": ["pth2.tif", "sst.tif", "sst.tif", "cort.tif"],
+            "anat_label": [101, 102, 104, 104],
+            "conf_label": [11, 12, 13, 14],
+            "conf_labels": ["[11]", "[12]", "[13]", "[14]"],
+            "dist_conf_anat_um": [0.1, 0.2, 0.3, 0.4],
+            "functional_status": ["in-plane responsive ROI"] * 4,
+            "selected_plane": [0, 0, 0, 0],
+            "selected_func_label": [2, 4, 5, 5],
+        }
+    ).to_csv(out_reg / "hcr_activity_status.csv", index=False)
+    pd.DataFrame(
+        {
+            "fish_id": ["fishA"] * 2,
+            "gene": ["pth2", "sst1.1"],
+            "conf_mask": ["pth2.tif", "sst.tif"],
+            "conf_label": [11, 12],
+            "anat_label": [101, 102],
+            "plane": [0, 0],
+            "func_label": [2, 4],
+            "response_is_active": [True, True],
+            "match_policy_version": ["hcr_anat_first_local_geometry_response_v4_suite2p_gate"] * 2,
+        }
+    ).to_csv(out_reg / "conf_to_func_pairs.csv", index=False)
+
+
+def test_build_geometry_first_gene_pairs_uses_retained_rois_and_hcr_label_fields(tmp_path: Path) -> None:
+    from codeants_2pf_hcr.traces import load_geometry_first_gene_pairs
+
+    _write_geometry_first_fixture(tmp_path)
+    pairs = load_geometry_first_gene_pairs(tmp_path, fish_id="fishA")
+
+    got = sorted(zip(pairs["gene"], pairs["plane"], pairs["func_label"], pairs["conf_label"]))
+    # Every response state is kept; the second view (ROI 2) and the unidentified neighbour (ROI 4) never are.
+    assert got == [("cort", 0, 5, 14), ("pth2", 0, 1, 11), ("sst1.1", 0, 3, 12), ("sst1.1", 0, 5, 13)]
+    assert pairs.set_index("func_label").loc[1, "dist_func_anat_um"] == 1.0
+    assert set(pairs["match_policy_version"]) == {"geometry_first_one_roi_per_anatomy_cell_20261125"}
+    # [56] feeds the responsive rows through the shared integrity check unchanged.
+    from codeants_2pf_hcr.traces import prepare_pairs_for_unique_cells
+
+    responsive = pairs[pairs["response_is_active"]]
+    checked = prepare_pairs_for_unique_cells(responsive, strict=True)
+    assert sorted(zip(checked["gene"], checked["func_label"])) == [("cort", 5), ("pth2", 1), ("sst1.1", 5)]
+
+
+def test_build_geometry_first_gene_pairs_requires_hcr_status_row_per_identified_cell() -> None:
+    from codeants_2pf_hcr.traces import build_geometry_first_gene_pairs
+
+    detail = pd.DataFrame(
+        {
+            "plane_idx": [0], "func_label": [1], "anat_label": [7], "identity_label": ["pth2"],
+            "has_identity_assigned": [True], "is_retained_one_per_anatomy_cell": [True],
+            "response_class": ["bout-responsive"], "response_is_active": [True], "bpi_category": ["bout-responsive"],
+        }
+    )
+    status = pd.DataFrame(
+        {"gene": ["sst1.1"], "anat_label": [7], "conf_mask": ["m"], "conf_label": [1], "conf_labels": ["[1]"], "dist_conf_anat_um": [0.1]}
+    )
+    try:
+        build_geometry_first_gene_pairs(detail, status, tag="[t]")
+    except RuntimeError as exc:
+        assert "no hcr_activity_status.csv row" in str(exc)
+    else:
+        raise AssertionError("expected an identified cell without HCR status to fail")
+
+
+def test_export_suite2p_trace_metadata_exports_responsive_geometry_first_rois(tmp_path: Path) -> None:
+    from codeants_2pf_hcr.traces import export_suite2p_trace_metadata
+
+    out_reg = tmp_path / "registration"
+    _write_geometry_first_fixture(out_reg)
+    dff = np.arange(5 * 3, dtype=np.float32).reshape(5, 3)
+
+    result = export_suite2p_trace_metadata(
+        fish_id="fishA", out_dir=tmp_path / "traces", suite2p_by_ref_idx={0: {"dff": dff}}, out_reg=out_reg
+    )
+
+    meta = result["meta_df"]
+    assert result["status"] == "exported"
+    # Responsive retained ROIs only: not the low-activity sst1.1 cell's ROI 3, not the HCR-centric picks ROI 2 / ROI 4.
+    assert sorted(zip(meta["gene"], meta["func_label"])) == [("cort", 5), ("pth2", 1), ("sst1.1", 5)]
+    saved = np.load(meta["trace_path"].iloc[0])
+    np.testing.assert_array_equal(saved[meta["trace_row"].to_numpy()], dff[meta["func_label"].to_numpy() - 1])
+
+
+def test_cohort_identified_cell_trace_pairs_are_geometry_first(tmp_path: Path) -> None:
+    from codeants_2pf_hcr.cohort import _identified_cell_trace_pairs
+
+    _write_geometry_first_fixture(tmp_path)
+    responsive, low_activity = _identified_cell_trace_pairs(tmp_path, "fishA")
+
+    assert sorted(zip(responsive["gene"], responsive["func_label"])) == [("cort", 5), ("pth2", 1), ("sst1.1", 5)]
+    # The low-activity sst1.1 cell is traced through its retained ROI 3 (HCR-centric chose responsive ROI 4).
+    assert low_activity[["gene", "plane", "func_label"]].values.tolist() == [["sst1.1", 0, 3]]
+    assert low_activity["is_low_activity"].all()

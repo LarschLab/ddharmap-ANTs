@@ -5989,6 +5989,11 @@ def _add_make_figures_trace_inputs(fish_dir: Path, output_root: Path, canonical_
     response = pd.read_csv(response_path)
     response["bpi_preference"] = "bout-preferential"
     response.to_csv(response_path, index=False)
+    # The [57a] donut takes gene ROIs from the geometry-first dedup that assign-hcr-identity writes.
+    master_path = canonical_root / "functional_roi_activity_identity.csv"
+    master = pd.read_csv(master_path)
+    master["is_retained_one_per_anatomy_cell"] = True
+    master.to_csv(master_path, index=False)
     plane = fish_dir / "03_analysis" / "functional" / "suite2P" / "plane0"
     np.save(plane / f"{fish_dir.name}_plane0_F.npy", np.full((1, 300), 100, dtype=np.float32))
     windows = output_root / "score-activity-bpi" / "registration" / "scored_stimulus_windows.csv"

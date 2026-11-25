@@ -26,7 +26,7 @@ from ..single_fish_notebook_stages import (
     run_single_fish_cell_57_stage,
 )
 from ..stimulus import StimulusConfig, build_stim_tables, load_events_df, load_metadata_params, parse_float, parse_unilateral_stim
-from ..traces import build_single_fish_motion_auc_plot_tables, prepare_pairs_for_unique_cells
+from ..traces import build_single_fish_motion_auc_plot_tables, geometry_first_gene_rois
 from ..midline_review import load_accepted_anatomy_midline_context
 
 
@@ -4522,33 +4522,26 @@ def render_cohort_50l_responsive_identity_donut_row(
             )
         return master_df
 
-    def _build_combo_lookup(conf_func_csv: Path, fish_id: str) -> pd.DataFrame:
-        pairs_raw = pd.read_csv(conf_func_csv)
-        if "fish_id" in pairs_raw.columns:
-            pairs_raw = pairs_raw[pairs_raw["fish_id"].astype(str) == str(fish_id)].copy()
-        if "is_selected_for_analysis" in pairs_raw.columns:
-            pairs_raw = pairs_raw[_as_bool_series(pairs_raw["is_selected_for_analysis"])].copy()
-        pairs = prepare_pairs_for_unique_cells(
-            pairs_raw,
-            strict=True,
-            tag="[cohort-50l-responsive-identity-donut]",
-        )
-        if pairs.empty:
+    def _build_combo_lookup(master_df: pd.DataFrame) -> pd.DataFrame:
+        # Gene membership per ROI is geometry-first (decision 2026-11-25): the master's one retained
+        # ROI per identified anatomy cell carries that cell's identity_label; all other ROIs are unidentified.
+        gene_rois = geometry_first_gene_rois(master_df, tag="[cohort-50l-responsive-identity-donut]")
+        if gene_rois.empty:
             return pd.DataFrame(columns=["plane_idx", "func_label", "exact_combo_label"])
         grouped = (
-            pairs.groupby(["plane", "func_label"], as_index=False)["gene"]
+            gene_rois.groupby(["plane_idx", "func_label"], as_index=False)["gene"]
             .agg(lambda vals: _ordered_gene_tuple(set(vals.astype(str))))
-            .rename(columns={"plane": "plane_idx", "gene": "gene_tuple"})
+            .rename(columns={"gene": "gene_tuple"})
         )
         grouped["exact_combo_label"] = grouped["gene_tuple"].apply(lambda tup: "/".join(tup))
         return grouped[["plane_idx", "func_label", "exact_combo_label"]].copy()
 
-    def _compute_fish_counts(owner: str, fish_id: str, master_csv: Path, conf_func_csv: Path) -> dict[str, Any]:
+    def _compute_fish_counts(owner: str, fish_id: str, master_csv: Path) -> dict[str, Any]:
         master_df = _load_master(master_csv, fish_id)
         responsive_df = master_df[
             master_df["response_is_active"].astype(bool) & master_df["bpi_category"].isin(BPI_ORDER)
         ][["plane_idx", "func_label", "bpi_category"]].copy()
-        combo_lookup = _build_combo_lookup(conf_func_csv, fish_id)
+        combo_lookup = _build_combo_lookup(master_df)
         merged = responsive_df.merge(combo_lookup, on=["plane_idx", "func_label"], how="left")
         merged["identity_bucket"] = merged["exact_combo_label"].fillna(ID_UNIDENTIFIED).astype(str)
 
@@ -4577,7 +4570,6 @@ def render_cohort_50l_responsive_identity_donut_row(
                     "owner": owner,
                     "fish_id": fish_id,
                     "master_csv": str(master_csv),
-                    "conf_func_csv": str(conf_func_csv),
                     "ring": "inner",
                     "plot_order": int(idx),
                     "bpi_category": str(row["bpi_category"]),
@@ -4592,7 +4584,6 @@ def render_cohort_50l_responsive_identity_donut_row(
                     "owner": owner,
                     "fish_id": fish_id,
                     "master_csv": str(master_csv),
-                    "conf_func_csv": str(conf_func_csv),
                     "ring": "outer",
                     "plot_order": int(idx),
                     "bpi_category": str(row["bpi_category"]),
@@ -4605,7 +4596,6 @@ def render_cohort_50l_responsive_identity_donut_row(
             "owner": owner,
             "fish_id": fish_id,
             "master_csv": master_csv,
-            "conf_func_csv": conf_func_csv,
             "n_total_responsive": int(len(merged)),
             "responsive_with_identity_df": merged.copy(),
             "inner_counts_full": inner_full.copy(),
@@ -4619,12 +4609,9 @@ def render_cohort_50l_responsive_identity_donut_row(
         fish_id = str(spec["fish_id"])
         paths = _fish_paths_for_cohort(data_root, owner, fish_id, data_mode)
         master_csv = paths["out_reg"] / "functional_roi_activity_identity.csv"
-        conf_func_csv = paths["out_reg"] / "conf_to_func_pairs.csv"
         if not master_csv.exists():
             raise RuntimeError(f"[cohort-50l-responsive-identity-donut] Missing master ROI table: {master_csv}")
-        if not conf_func_csv.exists():
-            raise RuntimeError(f"[cohort-50l-responsive-identity-donut] Missing mapping table: {conf_func_csv}")
-        bundles.append(_compute_fish_counts(owner, fish_id, master_csv, conf_func_csv))
+        bundles.append(_compute_fish_counts(owner, fish_id, master_csv))
     if not bundles:
         raise RuntimeError("[cohort-50l-responsive-identity-donut] No fish specs were provided.")
 
@@ -5252,7 +5239,6 @@ def render_single_fish_50l_responsive_identity_donut(
     *,
     fish_id: str,
     master_csv: str | Path,
-    conf_func_csv: str | Path,
     outdir: str | Path,
     gene_order: list[str] | None = None,
     gene_colors: dict[str, str] | None = None,
@@ -5263,15 +5249,8 @@ def render_single_fish_50l_responsive_identity_donut(
 
     fish_id_s = str(fish_id)
     master_csv_p = Path(master_csv)
-    conf_func_csv_p = Path(conf_func_csv)
     if not master_csv_p.exists():
         raise RuntimeError(f"[single-fish-50l-responsive-identity-donut] Missing master ROI table: {master_csv_p}")
-    if not conf_func_csv_p.exists():
-        raise RuntimeError(f"[single-fish-50l-responsive-identity-donut] Missing mapping table: {conf_func_csv_p}")
-    if master_csv_p.parent.resolve() != conf_func_csv_p.parent.resolve():
-        raise RuntimeError(
-            "[single-fish-50l-responsive-identity-donut] master_csv and conf_func_csv must be in the same registration directory."
-        )
 
     out_reg = master_csv_p.parent
     inferred_root, inferred_owner = _infer_single_fish_local_spec(fish_id=fish_id_s, out_reg=out_reg)

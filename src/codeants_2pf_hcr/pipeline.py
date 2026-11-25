@@ -6124,14 +6124,13 @@ def _render_package_owned_single_fish_figures(
 
     master_csv = canonical_root / "functional_roi_activity_identity.csv"
     bpi_cells_csv = canonical_root / "functional_roi_activity_bpi_cells.csv"
-    conf_func_csv = canonical_root / "conf_to_func_pairs.csv"
     status_csv = canonical_root / "hcr_activity_status.csv"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="codeants-make-figures-") as tmpdir:
         temp_reg = Path(tmpdir) / fish_id / "03_analysis" / "functional" / "registration"
         temp_reg.mkdir(parents=True, exist_ok=True)
-        for source in (master_csv, bpi_cells_csv, conf_func_csv, status_csv):
+        for source in (master_csv, bpi_cells_csv, status_csv):
             (temp_reg / source.name).write_bytes(source.read_bytes())
         for filename in (*COMPOSITE_50L_RENDER_INPUT_FILES, "motion_auc_roi_panels.csv"):
             source = composite_input_root / filename
@@ -6151,7 +6150,6 @@ def _render_package_owned_single_fish_figures(
         render_single_fish_50l_responsive_identity_donut(
             fish_id=fish_id,
             master_csv=temp_reg / master_csv.name,
-            conf_func_csv=temp_reg / conf_func_csv.name,
             outdir=output_dir,
         )
         render_single_fish_56h_per_gene_stimulus_trace_with_hcr_status(
@@ -6215,7 +6213,6 @@ def run_single_fish_make_figures_stage(
             for filename in (
                 "functional_roi_activity_identity.csv",
                 "functional_roi_activity_bpi_cells.csv",
-                "conf_to_func_pairs.csv",
                 "hcr_activity_status.csv",
             )
         ),

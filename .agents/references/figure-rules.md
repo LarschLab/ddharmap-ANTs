@@ -61,9 +61,8 @@ For explicitly identified-cell activity figures, starting from `hcr_activity_sta
   - no notebook-local `results` or `results_per_cell` payloads; no identity reconstruction in plotting
 - `[57a-responsive-identity-donut]` is explicitly hybrid-scoped:
   - denominator is ROI-centric and responsive-only from `functional_roi_activity_identity.csv` (`response_is_active == True` and responsive `bpi_category` classes)
-  - identity assignment for the identified fraction comes from selected `conf_to_func_pairs.csv` rows collapsed to exact per-ROI gene combinations
-  - responsive ROIs without a selected HCR join are `unidentified`
-  - selected HCR rows that do not join back to responsive ROIs are excluded from this figure
+  - identity for the identified fraction is geometry-first (decision 2026-11-25): the ROI master's retained ROI of each identity-assigned anatomy cell (`has_identity_assigned & is_retained_one_per_anatomy_cell`) carries that cell's `identity_label` (exact gene combination); fails until `assign-hcr-identity` has written the dedup columns
+  - every other responsive ROI, including second views of an identified cell, is `unidentified`
 - `[cohort-50l-responsive-identity-donut-row]` inherits the same hybrid semantics from `[57a-responsive-identity-donut]`.
 
 ## Cohort analogue inheritance rule

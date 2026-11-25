@@ -320,13 +320,13 @@
       "scope": "hybrid responsive-only",
       "authoritative_sources": [
         "functional_roi_activity_identity.csv",
-        "conf_to_func_pairs.csv"
+        "functional_roi_activity_identity.csv geometry-first identity columns (has_identity_assigned, is_retained_one_per_anatomy_cell, identity_label; written by assign-hcr-identity)"
       ],
-      "population": "ROI-centric responsive rows; identity is attached only for exact selected HCR-to-functional pairs.",
+      "population": "ROI-centric responsive rows; identity is attached only to the geometry-first retained ROI of each identity-assigned anatomy cell.",
       "filters": [
         "response_is_active is true",
         "BPI category is responsive",
-        "Selected HCR pairs are collapsed to exact per-ROI gene combinations."
+        "Gene membership per ROI is geometry-first (decision 2026-11-25): the retained ROI of each identity-assigned anatomy cell carries that cell's identity_label split on '/'; every other responsive ROI (including second views) is unidentified."
       ],
       "denominator": "Responsive ROI-centric rows only; unidentified remains an explicit outer-ring category.",
       "units": {
@@ -345,9 +345,11 @@
       "forbidden_reinterpretations": [
         "Do not use HCR pairs as the denominator.",
         "Do not silently drop unidentified responsive ROIs.",
-        "Do not infer identity from plotting labels."
+        "Do not infer identity from plotting labels.",
+        "Do not take gene membership from the response-preferring HCR-centric selection (conf_to_func_pairs.csv, hcr_activity_status selected_plane/selected_func_label)."
       ],
       "validation_tests": [
+        "tests/test_plots_analysis.py::test_render_cohort_50l_responsive_identity_donut_row_counts",
         "tests/test_plots_analysis.py::test_render_single_fish_50l_responsive_identity_donut_counts_and_outputs"
       ]
     },
@@ -359,13 +361,13 @@
       "scope": "hybrid responsive-only cohort",
       "authoritative_sources": [
         "per-fish functional_roi_activity_identity.csv",
-        "per-fish conf_to_func_pairs.csv"
+        "per-fish functional_roi_activity_identity.csv geometry-first identity columns (has_identity_assigned, is_retained_one_per_anatomy_cell, identity_label)"
       ],
       "population": "Responsive ROI-centric rows within each fish, preserving fish-specific denominators.",
       "filters": [
         "response_is_active is true",
         "BPI category is responsive",
-        "Selected HCR pairs collapse to exact per-ROI gene combinations."
+        "Gene membership per ROI is geometry-first (decision 2026-11-25): the retained ROI of each identity-assigned anatomy cell carries that cell's identity_label split on '/'; every other responsive ROI (including second views) is unidentified."
       ],
       "denominator": "Responsive ROI-centric rows separately for each fish.",
       "units": {
@@ -384,7 +386,8 @@
       "forbidden_reinterpretations": [
         "Do not pool ROI rows before computing fish-level proportions.",
         "Do not use HCR pairs as the denominator.",
-        "Do not silently drop unidentified responsive ROIs."
+        "Do not silently drop unidentified responsive ROIs.",
+        "Do not take gene membership from the response-preferring HCR-centric selection (conf_to_func_pairs.csv, hcr_activity_status selected_plane/selected_func_label)."
       ],
       "validation_tests": [
         "tests/test_plots_analysis.py::test_render_cohort_50l_responsive_identity_donut_row_counts"

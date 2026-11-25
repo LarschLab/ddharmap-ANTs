@@ -18,6 +18,7 @@ from skimage.measure import regionprops_table
 
 from .context import default_local_root, resolve_func_polarity
 from .spatial import apply_func_orientation
+from .traces import GEOMETRY_FIRST_PAIRS_POLICY, load_geometry_first_gene_pairs
 
 
 def _as_bool_series(series_in: Any) -> pd.Series:
@@ -204,6 +205,8 @@ def save_cohort_outputs_to_disk(
         "cohort_results_stim_ipsi_contra_per_cell_by_fish": cohort_results_stim_ipsi_contra_per_cell_by_fish,
         "cohort_mode_durations": cohort_mode_durations,
         "cohort_mode_event_counts": cohort_mode_event_counts,
+        # Traces built from geometry-first identified-cell ROIs; older caches lack this and are rebuilt.
+        "identified_roi_policy": GEOMETRY_FIRST_PAIRS_POLICY,
     }
     trace_gene_count = count_trace_genes(cohort_results_stim_ipsi_contra, plot_order_local)
     trace_gene_count_by_fish = count_trace_genes(cohort_results_stim_ipsi_contra_by_fish, plot_order_local, nested=True)
@@ -278,6 +281,7 @@ def load_cohort_outputs_from_disk(
                 "cohort_results_stim_ipsi_contra_per_cell_by_fish",
                 "cohort_mode_durations",
                 "cohort_mode_event_counts",
+                "identified_roi_policy",
             ):
                 if key in payload:
                     state[key] = payload.get(key)
@@ -324,7 +328,7 @@ def _fish_paths(data_root: str | Path, owner: str, fish_id: str, data_mode: str 
         "func_dir": func_dir,
         "out_reg": out_reg,
         "suite2p_root": func_dir / "suite2P",
-        "conf_csv": out_reg / "conf_to_func_pairs.csv",
+        "master_csv": out_reg / "functional_roi_activity_identity.csv",
         "midline_json": out_reg / "midline_params_func_ref.json",
         "metadata_dir": fish_dir / "01_raw" / "2p" / "metadata",
     }
@@ -596,6 +600,25 @@ def _load_suite2p_map(
     roi_df = pd.concat(roi_rows, ignore_index=True) if roi_rows else pd.DataFrame(columns=["plane", "func_label", "x", "y"])
     fps = float(fps_vals[0]) if fps_vals else None
     return s2p_map, roi_df, fps
+
+
+def _identified_cell_trace_pairs(out_reg: Path, fish_id: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return one fish's (responsive gene pairs, low-activity gene ROIs) for cohort traces.
+
+    Identified-cell ROIs are geometry-first (decision 2026-11-25): the ROI master's one
+    retained ROI per identified anatomy cell, never chosen by response. Responsive ROIs
+    replace the former ``conf_to_func_pairs.csv`` rows; low-activity ROIs (``response_class``
+    "low activity") replace the former ``hcr_activity_status.csv`` "in-plane low-activity ROI"
+    selections. Raises, with no fallback to the HCR-centric selection, until
+    assign-hcr-identity has written the dedup columns.
+    """
+    gene_pairs = load_geometry_first_gene_pairs(out_reg, fish_id=fish_id, tag="[cohort]")
+    responsive_pairs = gene_pairs[gene_pairs["response_is_active"]].copy()
+    low_activity_pairs = gene_pairs.loc[
+        gene_pairs["response_class"].astype(str) == "low activity", ["gene", "plane", "func_label"]
+    ].copy()
+    low_activity_pairs["is_low_activity"] = True
+    return responsive_pairs, low_activity_pairs
 
 
 def _prepare_pairs_for_analysis(
@@ -1070,6 +1093,9 @@ def build_cohort_outputs_stage(config: CohortBuildConfig | None = None) -> dict[
             count_trace_genes(cached_results_per_cell_by_fish, plot_order, nested=True) > 0
         )
         has_bpi = isinstance(cached_bpi_df, pd.DataFrame) and (not cached_bpi_df.empty)
+        has_current_roi_policy = cached_state.get("identified_roi_policy") == GEOMETRY_FIRST_PAIRS_POLICY
+        if has_results and (not has_current_roi_policy) and cfg.verbose:
+            print("[cohort-build] Trace cache predates geometry-first identified-cell ROIs; rebuilding cohort outputs.")
         cache_paths = cohort_cache_paths(cohort_outdir)
         required_53a_keys = [
             "cohort_53a_ncc_curves_csv",
@@ -1118,7 +1144,16 @@ def build_cohort_outputs_stage(config: CohortBuildConfig | None = None) -> dict[
         ):
             if cfg.verbose:
                 print("[cohort-build] Trace cache is stale/incomplete; rebuilding cohort outputs.")
-        if has_tvec and has_results and has_results_by_fish and has_results_per_cell and has_bpi and has_53a_tables and (not cache_has_segment_outliers):
+        if (
+            has_tvec
+            and has_results
+            and has_results_by_fish
+            and has_results_per_cell
+            and has_bpi
+            and has_53a_tables
+            and has_current_roi_policy
+            and (not cache_has_segment_outliers)
+        ):
             bindings = dict(env)
             bindings.update(
                 {
@@ -1158,8 +1193,7 @@ def build_cohort_outputs_stage(config: CohortBuildConfig | None = None) -> dict[
         fish_id = str(spec["fish_id"])
         paths = _fish_paths(env["DATA_ROOT"], owner, fish_id, data_mode=env["DATA_MODE"])
         fish_dir = paths["fish_dir"]
-        conf_csv = paths["conf_csv"]
-        hcr_status_csv = paths["out_reg"] / "hcr_activity_status.csv"
+        master_csv = paths["master_csv"]
         midline_json = paths["midline_json"]
         suite2p_root = paths["suite2p_root"]
         metadata_dir = paths["metadata_dir"]
@@ -1182,11 +1216,11 @@ def build_cohort_outputs_stage(config: CohortBuildConfig | None = None) -> dict[
             if cfg.verbose:
                 print(f"[cohort] {fish_id}: fish_dir missing -> skip")
             continue
-        if not conf_csv.exists():
-            row_status["notes"] = "conf_to_func_pairs.csv missing"
+        if not master_csv.exists():
+            row_status["notes"] = "functional_roi_activity_identity.csv missing"
             fish_rows.append(row_status)
             if cfg.verbose:
-                print(f"[cohort] {fish_id}: missing {conf_csv} -> skip")
+                print(f"[cohort] {fish_id}: missing {master_csv} -> skip")
             continue
         if not suite2p_root.exists():
             row_status["notes"] = "suite2P dir missing"
@@ -1254,16 +1288,7 @@ def build_cohort_outputs_stage(config: CohortBuildConfig | None = None) -> dict[
             cohort_tvec = np.linspace(-env["WINDOW_PRE_SEC"], env["WINDOW_POST_SEC"], n_pts, dtype=np.float32)
             if cfg.verbose:
                 print(f"[cohort] cohort_tvec initialized: n={n_pts}, dt={cohort_dt:.6f}s")
-        try:
-            pairs_raw = pd.read_csv(conf_csv)
-        except Exception as exc:
-            row_status["notes"] = f"failed reading conf csv: {exc}"
-            fish_rows.append(row_status)
-            if cfg.verbose:
-                print(f"[cohort] {fish_id}: failed reading conf csv -> {exc}")
-            continue
-        if "fish_id" in pairs_raw.columns:
-            pairs_raw = pairs_raw[pairs_raw["fish_id"].astype(str) == fish_id].copy()
+        pairs_raw, low_activity_pairs = _identified_cell_trace_pairs(paths["out_reg"], fish_id)
         row_status["n_pairs_in"] = int(len(pairs_raw))
         try:
             pairs = _prepare_pairs_for_analysis(
@@ -1324,38 +1349,8 @@ def build_cohort_outputs_stage(config: CohortBuildConfig | None = None) -> dict[
                 min_points=env["ZSCORE_MIN_BASELINE_POINTS"],
                 sigma_eps=env["ZSCORE_MIN_BASELINE_STD"],
             )
-        low_activity_pairs = None
-        if hcr_status_csv.exists():
-            try:
-                status_df_low = pd.read_csv(hcr_status_csv)
-                if "fish_id" in status_df_low.columns:
-                    status_df_low = status_df_low[status_df_low["fish_id"].astype(str) == fish_id].copy()
-                low_df = status_df_low[status_df_low["functional_status"].astype(str) == "in-plane low-activity ROI"].copy()
-                if not low_df.empty:
-                    low_df["plane"] = pd.to_numeric(low_df.get("selected_plane", pd.Series(np.nan, index=low_df.index)), errors="coerce").astype("Int64")
-                    low_df["func_label"] = pd.to_numeric(
-                        low_df.get("selected_func_label", pd.Series(np.nan, index=low_df.index)),
-                        errors="coerce",
-                    ).astype("Int64")
-                    low_df["gene"] = low_df["gene"].astype(str).str.strip()
-                    low_df = low_df[low_df[["plane", "func_label", "gene"]].notna().all(axis=1)].copy()
-                    if not low_df.empty:
-                        low_df = low_df[["gene", "plane", "func_label"]].copy()
-                        low_df["plane"] = low_df["plane"].astype(int)
-                        low_df["func_label"] = low_df["func_label"].astype(int)
-                        n_low_before = int(len(low_df))
-                        low_df = low_df.drop_duplicates(subset=["gene", "plane", "func_label"], keep="first").reset_index(drop=True)
-                        n_low_dups = int(n_low_before - len(low_df))
-                        if n_low_dups > 0 and cfg.verbose:
-                            print(f"[cohort] {fish_id}: dropped {n_low_dups} duplicate low-activity ROI rows")
-                        low_df["is_low_activity"] = True
-                        low_activity_pairs = low_df.copy()
-            except Exception as exc:
-                if cfg.verbose:
-                    print(f"[cohort] {fish_id}: WARNING low-activity load failed -> {exc}")
-                low_activity_pairs = None
         pairs_for_traces = pairs_side.copy()
-        if low_activity_pairs is not None and not low_activity_pairs.empty:
+        if not low_activity_pairs.empty:
             responsive_keys = set(pairs_side[["plane", "func_label"]].apply(tuple, axis=1))
             low_activity_new = low_activity_pairs[~low_activity_pairs[["plane", "func_label"]].apply(tuple, axis=1).isin(responsive_keys)].copy()
             if not low_activity_new.empty:

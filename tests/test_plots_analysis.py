@@ -27,6 +27,16 @@ from codeants_2pf_hcr.plots.analysis import (
 from codeants_2pf_hcr.plots.qa import render_single_fish_hcr_anatomy_coexpression_summary
 
 
+def _geometry_first_identity_columns(identity_labels: list[str], retained: list[bool] | None = None) -> dict[str, list]:
+    """ROI-master identity columns written by assign-hcr-identity (geometry-first dedup)."""
+    return {
+        "identity_label": identity_labels,
+        "has_identity_assigned": [bool(label) for label in identity_labels],
+        "is_retained_one_per_anatomy_cell": retained or [True] * len(identity_labels),
+        "response_class": ["responsive"] * len(identity_labels),
+    }
+
+
 class PlotsAnalysisTests(unittest.TestCase):
     def test_q7_global_auc_blocks_without_accepted_sidecar(self) -> None:
         with TemporaryDirectory() as tmpdir:
@@ -1013,22 +1023,10 @@ class PlotsAnalysisTests(unittest.TestCase):
                         "both-responsive",
                         "weak-response",
                     ],
+                    **_geometry_first_identity_columns(["sst1.1", "npy", "", ""]),
                 }
             )
             master_df.to_csv(out_reg / "functional_roi_activity_identity.csv", index=False)
-            pairs_df = pd.DataFrame(
-                {
-                    "fish_id": [fish_id] * 2,
-                    "gene": ["sst1.1", "npy"],
-                    "conf_mask": ["m.tif", "m.tif"],
-                    "conf_label": [11, 12],
-                    "anat_label": [101, 102],
-                    "func_label": [1, 2],
-                    "plane": [0, 0],
-                    "is_selected_for_analysis": [True, True],
-                }
-            )
-            pairs_df.to_csv(out_reg / "conf_to_func_pairs.csv", index=False)
 
     def test_render_cohort_50l_responsive_identity_donut_row_counts(self) -> None:
         with TemporaryDirectory() as tmpdir:
@@ -1051,23 +1049,17 @@ class PlotsAnalysisTests(unittest.TestCase):
                         "weak-response",
                         "bout-responsive",
                     ],
+                    # ROI 4 is a second (non-retained) view of a tac3b cell, so it stays unidentified.
+                    **_geometry_first_identity_columns(["sst1.1", "sst1.1/npy", "", "tac3b", ""], retained=[True, True, True, False, True]),
                 }
             )
             master_df.to_csv(out_reg / "functional_roi_activity_identity.csv", index=False)
-
-            pairs_df = pd.DataFrame(
-                {
-                    "fish_id": [fish_id] * 4,
-                    "gene": ["sst1.1", "sst1.1", "npy", "tac3b"],
-                    "conf_mask": ["m.tif", "m.tif", "m.tif", "m.tif"],
-                    "conf_label": [11, 12, 13, 14],
-                    "anat_label": [101, 102, 103, 104],
-                    "func_label": [1, 2, 2, 99],
-                    "plane": [0, 0, 0, 0],
-                    "is_selected_for_analysis": [True, True, True, True],
-                }
-            )
-            pairs_df.to_csv(out_reg / "conf_to_func_pairs.csv", index=False)
+            # Decoy HCR-centric export choosing the responsive second view (ROI 4) for the tac3b cell;
+            # gene membership must come from the ROI master instead.
+            pd.DataFrame(
+                {"fish_id": [fish_id], "gene": ["tac3b"], "conf_mask": ["m.tif"], "conf_label": [14],
+                 "anat_label": [104], "func_label": [4], "plane": [0], "is_selected_for_analysis": [True]}
+            ).to_csv(out_reg / "conf_to_func_pairs.csv", index=False)
 
             cohort_outdir = root / "cohort_out"
             out = render_cohort_50l_responsive_identity_donut_row(
@@ -1140,23 +1132,10 @@ class PlotsAnalysisTests(unittest.TestCase):
                         "both-responsive",
                         "weak-response",
                     ],
+                    **_geometry_first_identity_columns(["sst1.1", "npy", "", ""]),
                 }
             )
             master_df.to_csv(out_reg / "functional_roi_activity_identity.csv", index=False)
-
-            pairs_df = pd.DataFrame(
-                {
-                    "fish_id": [fish_id] * 2,
-                    "gene": ["sst1.1", "npy"],
-                    "conf_mask": ["m.tif", "m.tif"],
-                    "conf_label": [11, 12],
-                    "anat_label": [101, 102],
-                    "func_label": [1, 2],
-                    "plane": [0, 0],
-                    "is_selected_for_analysis": [True, True],
-                }
-            )
-            pairs_df.to_csv(out_reg / "conf_to_func_pairs.csv", index=False)
 
             out = render_cohort_50l_responsive_identity_donut_row(
                 fish_specs=[{"owner": owner, "fish_id": fish_id}],
@@ -1233,31 +1212,17 @@ class PlotsAnalysisTests(unittest.TestCase):
                         "weak-response",
                         "bout-responsive",
                     ],
+                    # ROI 4 is a second (non-retained) view of a tac3b cell, so it stays unidentified.
+                    **_geometry_first_identity_columns(["sst1.1", "sst1.1/npy", "", "tac3b", ""], retained=[True, True, True, False, True]),
                 }
             )
             master_csv = out_reg / "functional_roi_activity_identity.csv"
             master_df.to_csv(master_csv, index=False)
 
-            pairs_df = pd.DataFrame(
-                {
-                    "fish_id": [fish_id] * 4,
-                    "gene": ["sst1.1", "sst1.1", "npy", "tac3b"],
-                    "conf_mask": ["m.tif", "m.tif", "m.tif", "m.tif"],
-                    "conf_label": [11, 12, 13, 14],
-                    "anat_label": [101, 102, 103, 104],
-                    "func_label": [1, 2, 2, 99],
-                    "plane": [0, 0, 0, 0],
-                    "is_selected_for_analysis": [True, True, True, True],
-                }
-            )
-            conf_csv = out_reg / "conf_to_func_pairs.csv"
-            pairs_df.to_csv(conf_csv, index=False)
-
             outdir = root / owner / fish_id / "04_plots"
             out = render_single_fish_50l_responsive_identity_donut(
                 fish_id=fish_id,
                 master_csv=master_csv,
-                conf_func_csv=conf_csv,
                 outdir=outdir,
                 gene_order=["sst1.1", "npy", "tac3b"],
                 gene_colors={"sst1.1": "#d62728", "npy": "#1f9d55", "tac3b": "#ffd400"},
@@ -1306,25 +1271,13 @@ class PlotsAnalysisTests(unittest.TestCase):
                         "both-responsive",
                         "weak-response",
                     ],
+                    **_geometry_first_identity_columns(["sst1.1", "npy", "", ""]),
                 }
             ).to_csv(out_reg / "functional_roi_activity_identity.csv", index=False)
-            pd.DataFrame(
-                {
-                    "fish_id": [fish_id] * 2,
-                    "gene": ["sst1.1", "npy"],
-                    "conf_mask": ["m.tif", "m.tif"],
-                    "conf_label": [11, 12],
-                    "anat_label": [101, 102],
-                    "func_label": [1, 2],
-                    "plane": [0, 0],
-                    "is_selected_for_analysis": [True, True],
-                }
-            ).to_csv(out_reg / "conf_to_func_pairs.csv", index=False)
 
             out = render_single_fish_50l_responsive_identity_donut(
                 fish_id=fish_id,
                 master_csv=out_reg / "functional_roi_activity_identity.csv",
-                conf_func_csv=out_reg / "conf_to_func_pairs.csv",
                 outdir=root / owner / fish_id / "04_plots",
                 donut_scale=1.25,
                 view_limit_scale=1.25,

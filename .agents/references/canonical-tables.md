@@ -101,7 +101,7 @@ These tables keep their schemas and writers, but their selection prefers a respo
 - Authority:
   - identified-cell responsive trace-ready export written by `[50]`
 - Response-positive trace-ready mapping keyed by accepted HCR/anatomy labels.
-- Response-aware HCR-centric view (non-primary since 2026-11-25): not for identified-cell counts or marker-vs-all comparisons; use the ROI master's geometry-first columns (`scientific-policy.md`).
+- Response-aware HCR-centric view (non-primary since 2026-11-25): not for identified-cell counts or marker-vs-all comparisons; use the ROI master's geometry-first columns (`scientific-policy.md`). `[51]`, `[56]`, `[57a]` and the cohort trace build no longer read it (`traces.load_geometry_first_gene_pairs` gives the same layout from the ROI master).
 
 ## Concept authorities
 

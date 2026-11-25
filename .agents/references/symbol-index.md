@@ -428,9 +428,11 @@ Generated manually for the current extracted package surface.
 - `filter_high_confidence_pairs`: Drop HCR/functional pair rows flagged by known low-confidence columns while optionally returning filter counts.
 - `extract_window_with_padding`: Extract trace windows with notebook-compatible `pad_nan` and `strict` behavior.
 - `build_single_fish_motion_auc_plot_tables`: Build the single-fish motion-window AUC ROI panel / plot points / plot counts tables for `[50l]` / `[56i]`, preserving current ROI-centric all-neuron and HCR-centric gene-group semantics. When passed a logbook-gated accepted anatomy-midline artifact, laterality is recomputed in anatomy space and persisted with its artifact hash.
-- `export_suite2p_trace_metadata`: Export deduplicated HCR-selected Suite2p dF/F traces and metadata for `[51]`.
+- `export_suite2p_trace_metadata`: Export Suite2p dF/F traces and metadata of responsive identified cells for `[51]`; reads `out_reg` (ROI master + HCR status) through `load_geometry_first_gene_pairs` (geometry-first since 2026-11-25; `conf_func_csv`/`gene_from_mask_func` parameters removed).
+- `geometry_first_gene_rois`: One row per (gene, retained ROI) of identity-assigned anatomy cells from the ROI master (`has_identity_assigned & is_retained_one_per_anatomy_cell`, genes from `identity_label`); raises "rerun assign-hcr-identity" without the dedup columns. Used by `[56i]` and the `[57a]`/cohort responsive-identity donuts.
+- `build_geometry_first_gene_pairs` / `load_geometry_first_gene_pairs`: Geometry-first identified-cell ROI pairs in the `conf_to_func_pairs.csv` layout (all response states; HCR-label fields from `hcr_activity_status.csv` by gene + anat_label) for `[51]`, `[56]` and the cohort trace build; `GEOMETRY_FIRST_PAIRS_POLICY` is their `match_policy_version`.
 - `prepare_pairs_for_unique_cells`: Validate and normalize HCR-centric pair tables before trace analyses.
-- `resolve_conf_func_csv_analysis`: Resolve the analysis-ready `conf_to_func_pairs.csv` path for `[51]`, `[56]`, `[56h]`, and `[57]`.
+- `resolve_conf_func_csv_analysis`: Resolve the HCR-centric `conf_to_func_pairs.csv` export path (honours `CONF_FUNC_CSV_ANALYSIS`); no package caller since `[51]` moved to the geometry-first route.
 
 ## `codeants_2pf_hcr.plots.qa`
 
@@ -476,7 +478,7 @@ Generated manually for the current extracted package surface.
 - `render_cohort_50l_responsive_identity_donut_row`: Render cohort responsive-only fish-row donut figure with BPI inner ring and exact HCR-derived identity outer ring (plus `unidentified`) and export long/wide counts tables.
 - `render_cohort_suite2p_23c_traces`: Render cohort `[23c]` responsive average traces with one line per fish/session/stimulus.
 - `render_cohort_suite2p_23c_full_session_heatmaps`: Render and save per-fish `[23c]` full-session Suite2p heatmaps from cached cohort payloads.
-- `render_single_fish_50l_responsive_identity_donut`: Render single-fish responsive-only donut with the same hybrid semantics as cohort responsive-identity donut and export long/wide counts tables.
+- `render_single_fish_50l_responsive_identity_donut`: Render single-fish responsive-only donut with the same hybrid semantics as cohort responsive-identity donut and export long/wide counts tables; takes only `master_csv` (gene membership geometry-first since 2026-11-25, `conf_func_csv` removed).
 
 ## `codeants_2pf_hcr.single_fish_notebook_stages`
 

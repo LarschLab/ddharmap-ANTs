@@ -352,3 +352,13 @@
 - Validation and remaining work:
   - focused cohort integration tests pass; no multi-fish real-data cache was rewritten in this slice.
   - rebuild the cohort `[23c]` cache and inspect its trace figure before treating the updated cohort view as reviewed.
+
+### 2026-11-25 - cohort identified-cell ROIs from the geometry-first ROI master
+
+- Changed:
+  - `[cohort-build]` (`cohort._identified_cell_trace_pairs`) takes responsive gene pairs and low-activity gene ROIs from each fish's `functional_roi_activity_identity.csv` geometry-first flags via `traces.load_geometry_first_gene_pairs`, replacing `conf_to_func_pairs.csv` and the `hcr_activity_status.csv` low-activity selected ROIs; groupings, z-scoring and panels are unchanged. Fish without the master are skipped; a master without the dedup columns raises ("rerun assign-hcr-identity").
+  - trace cache payloads carry `identified_roi_policy`; older caches are rebuilt.
+  - `[cohort-50l-responsive-identity-donut-row]` takes per-ROI gene combinations from the master's retained identified ROIs; the counts CSV lost the `conf_func_csv` column.
+  - `[cohort-56h-donut-grid]` stays on `hcr_activity_status.csv` (HCR-label status).
+- Validation and remaining work:
+  - tests in `tests/test_traces.py` and `tests/test_plots_analysis.py`; in-memory five-fish check matches `geometry_first_gene_rois`. No cohort cache rebuilt; rerun `assign-hcr-identity` per fish first.
