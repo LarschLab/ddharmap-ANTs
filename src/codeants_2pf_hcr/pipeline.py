@@ -1161,13 +1161,16 @@ def _append_optional_file_parity_check(
     )
 
 
-def _csv_comparison_kwargs(filename: str) -> dict[str, Any]:
+def _csv_comparison_kwargs(filename: str, *, writer_appends_columns: bool = False) -> dict[str, Any]:
+    """Comparison settings for a CSV; ``writer_appends_columns`` only for stages whose
+    writer adds the file's ``appended`` columns (assign-hcr-identity, export), not
+    e.g. score-activity-bpi, which writes the same filename without them."""
     columns = CSV_COMPARISON_COLUMNS.get(filename, {})
     return {
         "key_columns": columns.get("key", ()),
         "exact_columns": columns.get("exact", ()),
         "numeric_columns": columns.get("numeric", ()),
-        "appended_columns": columns.get("appended", ()),
+        "appended_columns": columns.get("appended", ()) if writer_appends_columns else (),
     }
 
 
@@ -1355,7 +1358,7 @@ def _stage_output_specs(paths: PipelinePaths, stage_name: str) -> tuple[StageOut
                 str(registration_dir / "functional_roi_activity_identity.csv"),
                 control_path=str(paths.functional_registration_dir / "functional_roi_activity_identity.csv"),
                 parity="csv_shape",
-                **_csv_comparison_kwargs("functional_roi_activity_identity.csv"),
+                **_csv_comparison_kwargs("functional_roi_activity_identity.csv", writer_appends_columns=True),
             ),
             StageOutputSpec(
                 "staged anatomy identity lookup",
@@ -1439,7 +1442,7 @@ def _stage_output_specs(paths: PipelinePaths, stage_name: str) -> tuple[StageOut
                 str(registration_dir / filename),
                 control_path=str(paths.functional_registration_dir / filename),
                 parity="csv_shape",
-                **_csv_comparison_kwargs(filename),
+                **_csv_comparison_kwargs(filename, writer_appends_columns=True),
             )
             for filename in STAGED_REGISTRATION_CSVS
         )
@@ -2807,6 +2810,8 @@ def _build_staged_comparison_checks(paths: PipelinePaths, stage_name: str) -> tu
                         observed=f"control=False; staged={staged_observed}",
                     )
                 )
+                if staged_ok and spec.parity in {"csv_shape", "csv_shape_warn"}:
+                    _append_appended_column_checks(checks, spec=spec, staged_path=staged_path)
                 continue
             checks.append(
                 StageCheckRecord(

@@ -48,7 +48,7 @@ For explicitly identified-cell activity figures, starting from `hcr_activity_sta
   - overlay ROI boundaries on the fixed anatomy/anatomy-label slice; do not inverse-warp anatomy labels into functional display space
 - `[50l]` is a package-rendered single-fish composite:
   - whole-population response/BPI panels source ROI-centric `[50ia]` outputs
-  - gene-specific AUC panels source HCR-centric identified-cell rows from package-owned `[56i]` motion-AUC plot tables
+  - gene-specific AUC panels source geometry-first identified-cell rows (one retained ROI per identity-assigned anatomy cell, decision 2026-11-25) from package-owned `[56i]` motion-AUC plot tables
   - plotting code lives in `plots.analysis.render_single_fish_50l_composite`; the notebook cell should only provide knobs, paths, display, and legacy bindings
 - `[56h]` staged `make-figures` trace/status artifact (F049 restoration approved by Danin, 2026-10-12):
   - primary content is individual identified-cell trial-averaged dF/F plus an equal-cell gene mean, in contra/ipsi rows × bout-like/continuous columns per gene; bilateral conditions are excluded

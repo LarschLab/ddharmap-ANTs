@@ -920,7 +920,6 @@ def _single_fish_50l_auc_cache_stale_reasons(
     counts_csv: Path,
     *,
     detail_csv: Path | None = None,
-    hcr_status_csv: Path | None = None,
     midline_json: Path | None = None,
     accepted_midline_sidecar: Path | None = None,
 ) -> list[str]:
@@ -930,7 +929,6 @@ def _single_fish_50l_auc_cache_stale_reasons(
     }
     upstream_paths = [
         Path(detail_csv) if detail_csv is not None else None,
-        Path(hcr_status_csv) if hcr_status_csv is not None else None,
         Path(midline_json) if midline_json is not None else None,
         Path(accepted_midline_sidecar) if accepted_midline_sidecar is not None else None,
     ]
@@ -1902,7 +1900,6 @@ def render_single_fish_50l_composite(
     counts_csv: str | Path | None = None,
     bpi_cells_csv: str | Path | None = None,
     bpi_cells_df: pd.DataFrame | None = None,
-    hcr_status_csv: str | Path | None = None,
     midline_json: str | Path | None = None,
     accepted_midline_sidecar: str | Path | None = None,
     gene_order: list[str] | None = None,
@@ -1916,7 +1913,6 @@ def render_single_fish_50l_composite(
     detail_csv_p = Path(detail_csv) if detail_csv is not None else out_reg_p / "functional_roi_activity_identity.csv"
     points_csv_p = Path(points_csv) if points_csv is not None else out_reg_p / "motion_auc_plot_points.csv"
     counts_csv_p = Path(counts_csv) if counts_csv is not None else out_reg_p / "motion_auc_plot_counts.csv"
-    hcr_status_csv_p = Path(hcr_status_csv) if hcr_status_csv is not None else out_reg_p / "hcr_activity_status.csv"
     midline_json_p = Path(midline_json) if midline_json is not None else out_reg_p / "midline_params_func_ref.json"
     accepted_midline_sidecar_p = Path(accepted_midline_sidecar) if accepted_midline_sidecar is not None else None
 
@@ -1924,7 +1920,6 @@ def render_single_fish_50l_composite(
         points_csv_p,
         counts_csv_p,
         detail_csv=detail_csv_p,
-        hcr_status_csv=hcr_status_csv_p,
         midline_json=midline_json_p,
         accepted_midline_sidecar=accepted_midline_sidecar_p,
     )

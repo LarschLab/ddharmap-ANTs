@@ -237,7 +237,7 @@
         "motion_auc_plot_points.csv",
         "motion_auc_plot_counts.csv"
       ],
-      "population": "Each panel uses the population declared by its source table; ROI-centric and HCR-centric panels remain labeled separately.",
+      "population": "Each panel uses the population declared by its source table; whole-population panels are ROI-centric, gene AUC panels use geometry-first identified cells (one retained ROI per identity-assigned anatomy cell, decision 2026-11-25), labelled separately.",
       "filters": [
         "Response-unavailable rows remain visible in counts but not as finite BPI points.",
         "Laterality panels require an accepted hash-bound anatomy-midline sidecar.",

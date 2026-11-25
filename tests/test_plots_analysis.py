@@ -148,7 +148,6 @@ class PlotsAnalysisTests(unittest.TestCase):
                 points_csv,
                 counts_csv,
                 detail_csv=detail_csv,
-                hcr_status_csv=status_csv,
                 midline_json=midline_json,
             )
             self.assertEqual(fresh_reasons, [])
@@ -158,7 +157,6 @@ class PlotsAnalysisTests(unittest.TestCase):
                 points_csv,
                 counts_csv,
                 detail_csv=detail_csv,
-                hcr_status_csv=status_csv,
                 midline_json=midline_json,
             )
             self.assertEqual(
@@ -171,20 +169,14 @@ class PlotsAnalysisTests(unittest.TestCase):
 
             os.utime(detail_csv, ns=(base_ns + 10, base_ns + 10))
             os.utime(status_csv, ns=(base_ns + 200, base_ns + 200))
+            # HCR status no longer feeds [56i] (geometry-first gene groups), so it cannot stale the cache.
             status_reasons = _single_fish_50l_auc_cache_stale_reasons(
                 points_csv,
                 counts_csv,
                 detail_csv=detail_csv,
-                hcr_status_csv=status_csv,
                 midline_json=midline_json,
             )
-            self.assertEqual(
-                status_reasons,
-                [
-                    "hcr_activity_status.csv is newer than motion_auc_plot_points.csv",
-                    "hcr_activity_status.csv is newer than motion_auc_plot_counts.csv",
-                ],
-            )
+            self.assertEqual(status_reasons, [])
 
             os.utime(status_csv, ns=(base_ns + 10, base_ns + 10))
             os.utime(midline_json, ns=(base_ns + 200, base_ns + 200))
@@ -192,7 +184,6 @@ class PlotsAnalysisTests(unittest.TestCase):
                 points_csv,
                 counts_csv,
                 detail_csv=detail_csv,
-                hcr_status_csv=status_csv,
                 midline_json=midline_json,
             )
             self.assertEqual(

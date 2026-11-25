@@ -4282,6 +4282,46 @@ def test_compare_staged_fails_two_retained_rois_for_one_anatomy_cell(tmp_path: P
     assert _compare_identity_master(tmp_path, broken, broken)["one retained ROI per anatomy cell"] == "fail"
 
 
+def test_compare_staged_score_master_does_not_require_dedup_columns(tmp_path: Path) -> None:
+    # The score writer emits functional_roi_activity_identity.csv without the assign-stage dedup columns.
+    import pandas as pd
+
+    fish_dir = _make_minimal_fish(tmp_path)
+    _make_minimal_staged_outputs(fish_dir)
+    functional = fish_dir / "03_analysis" / "functional"
+    score_master = pd.DataFrame([_roi_identity_row("1"), _roi_identity_row("2")])
+    for path in (
+        functional / "registration" / "functional_roi_activity_identity.csv",
+        functional / "pipeline_outputs" / "score-activity-bpi" / "registration" / "functional_roi_activity_identity.csv",
+    ):
+        score_master.to_csv(path, index=False)
+    manifest = build_single_fish_compare_staged_manifest(
+        SingleFishPipelineConfig(fish_id=fish_dir.name, local_root=tmp_path, strict=True),
+        "score-activity-bpi",
+    )
+    identity_checks = {c.label: c.status for c in manifest.checks if "functional_roi_activity_identity" in c.label or "scored ROI master" in c.label}
+    assert identity_checks
+    assert not any(label.startswith("appended columns present") for label in identity_checks)
+    assert all(status != "fail" for status in identity_checks.values())
+
+
+def test_compare_staged_checks_dedup_columns_without_a_control(tmp_path: Path) -> None:
+    old_master, _ = _identity_master_rows()
+    fish_dir = _make_minimal_fish(tmp_path)
+    _make_minimal_staged_outputs(fish_dir)
+    functional = fish_dir / "03_analysis" / "functional"
+    (functional / "registration" / "functional_roi_activity_identity.csv").unlink()
+    old_master.to_csv(
+        functional / "pipeline_outputs" / "export-canonical-tables" / "registration" / "functional_roi_activity_identity.csv",
+        index=False,
+    )
+    manifest = build_single_fish_compare_staged_manifest(
+        SingleFishPipelineConfig(fish_id=fish_dir.name, local_root=tmp_path, strict=True),
+        "export-canonical-tables",
+    )
+    assert any(c.label.startswith("appended columns present") and c.status == "fail" for c in manifest.checks)
+
+
 def test_compare_staged_fails_missing_and_extra_keyed_rows(tmp_path: Path) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     _make_minimal_staged_outputs(fish_dir)
