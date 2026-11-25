@@ -62,8 +62,14 @@ def _label_colormap(labels, color):
     return DirectLabelColormap(color_dict={None: (0, 0, 0, 0), **{int(n): color for n in labels}})
 
 
+HCR_DISPLAY_RANGE = (0.0, 255.0)  # registered HCR stacks are 8-bit intensities resampled to float
+
+
 def _histogram_widget(marker_layer, sample_provider):
-    """HCR intensity histogram with draggable low/high cut-offs and gamma."""
+    """HCR intensity histogram with draggable low/high cut-offs and gamma.
+
+    Cut-offs stay within the stacks' 0–255 intensity range.
+    """
     import numpy as np
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from matplotlib.figure import Figure
@@ -84,7 +90,7 @@ def _histogram_widget(marker_layer, sample_provider):
     low_box, high_box = QDoubleSpinBox(), QDoubleSpinBox()
     for box, name, tip in ((low_box, 'Hide <', 'red'), (high_box, 'Sat. >', 'blue')):
         box.setDecimals(1)
-        box.setRange(-1e9, 1e9)
+        box.setRange(*HCR_DISPLAY_RANGE)
         box.setButtonSymbols(QDoubleSpinBox.NoButtons)
         box.setMinimumWidth(50)
         box.setToolTip(TIPS['hist'] + f' This box sets the {tip} line.')
@@ -111,8 +117,9 @@ def _histogram_widget(marker_layer, sample_provider):
         values = state['values']
         axes.clear()
         if values is not None and values.size:
-            counts, edges = np.histogram(values, bins=200)
+            counts, edges = np.histogram(values, bins=200, range=HCR_DISPLAY_RANGE)
             axes.fill_between(edges[:-1], np.log10(counts + 1), step='post', color='#b04aa0', alpha=0.8)
+        axes.set_xlim(*HCR_DISPLAY_RANGE)
         low, high = marker_layer.contrast_limits
         state['lines'] = {'low': axes.axvline(low, color='#e0403a', lw=2), 'high': axes.axvline(high, color='#3a7be0', lw=2)}
         axes.set_yticks([])
@@ -124,8 +131,20 @@ def _histogram_widget(marker_layer, sample_provider):
             spine.set_color('#5a5f6b')
         canvas.draw_idle()
 
+    def clamp(value):
+        return float(min(max(value, HCR_DISPLAY_RANGE[0]), HCR_DISPLAY_RANGE[1]))
+
     def sync_from_layer(*_):
         if state['busy']:
+            return
+        low, high = marker_layer.contrast_limits
+        if tuple(marker_layer.contrast_limits_range) != HCR_DISPLAY_RANGE or clamp(low) != low or clamp(high) != high:
+            # Restored settings or a contrast reset may lie outside 0–255.
+            marker_layer.contrast_limits_range = HCR_DISPLAY_RANGE
+            if clamp(high) > clamp(low):
+                marker_layer.contrast_limits = (clamp(low), clamp(high))
+            else:
+                marker_layer.contrast_limits = HCR_DISPLAY_RANGE
             return
         state['busy'] = True
         low, high = marker_layer.contrast_limits
@@ -140,9 +159,10 @@ def _histogram_widget(marker_layer, sample_provider):
         state['busy'] = False
 
     def set_limits(low, high):
+        low, high = clamp(low), clamp(high)
         if high <= low:
             return
-        marker_layer.contrast_limits_range = (min(low, marker_layer.contrast_limits_range[0]), max(high, marker_layer.contrast_limits_range[1]))
+        marker_layer.contrast_limits_range = HCR_DISPLAY_RANGE
         marker_layer.contrast_limits = (low, high)
 
     def refresh_data():

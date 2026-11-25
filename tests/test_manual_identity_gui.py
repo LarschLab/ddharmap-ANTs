@@ -61,6 +61,17 @@ def test_viewer_mark_approve_workflow_and_controls(tmp_path):
         low, high = viewer.layers['HCR: cort-r1'].contrast_limits
         data = dataset.marker_data('cort-r1')[0]
         assert data.min() <= low < high <= data.max()
+        # Cut-offs never leave the 0–255 intensity range, whatever the input.
+        layer = viewer.layers['HCR: cort-r1']
+        hist.controls['low'].setValue(-50)
+        hist.controls['high'].setValue(400)
+        assert (hist.controls['low'].value(), hist.controls['high'].value()) == (0.0, 255.0)
+        layer.contrast_limits_range = (-100, 1000)
+        layer.contrast_limits = (-20, 600)
+        assert tuple(layer.contrast_limits) == (0.0, 255.0) and tuple(layer.contrast_limits_range) == (0.0, 255.0)
+        layer.contrast_limits = (10, 200)
+        assert tuple(layer.contrast_limits) == (10.0, 200.0)
+        assert hist.controls['canvas'].figure.axes[0].get_xlim() == (0.0, 255.0)
         # Our panels cannot be closed; every dock can be restored.
         docks = viewer.window._qt_window.findChildren(QDockWidget)
         ours = [d for d in docks if d.windowTitle() in ('Identity review', 'HCR contrast')]
