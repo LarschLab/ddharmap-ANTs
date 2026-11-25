@@ -177,25 +177,14 @@ def test_build_single_fish_motion_auc_plot_tables_writes_expected_tables() -> No
                 "bpi_category": ["bout-responsive", "low activity"],
                 "suite2p_is_cell": [True, True],
                 "identity_display_label": ["cell-1", "cell-2"],
-                "has_identity_assigned": [True, False],
+                "has_identity_assigned": [True, True],
+                "identity_label": ["sst1.1", "sst1.1"],
+                # ROI 2 is a second view of an anatomy cell whose retained ROI is elsewhere.
+                "is_retained_one_per_anatomy_cell": [True, False],
             }
         )
         detail_csv = out_reg / "functional_roi_activity_identity.csv"
         detail_df.to_csv(detail_csv, index=False)
-
-        status_df = pd.DataFrame(
-            {
-                "fish_id": ["fishA", "fishA"],
-                "functional_status": ["matched", "matched"],
-                "selected_plane": [0, 0],
-                "selected_func_label": [1, 1],
-                "gene": ["sst1.1", "sst1.1"],
-                "anat_label": [10, 11],
-                "conf_label": [20, 21],
-            }
-        )
-        status_csv = out_reg / "hcr_activity_status.csv"
-        status_df.to_csv(status_csv, index=False)
 
         midline_json = out_reg / "midline_params_func_ref.json"
         midline_json.write_text(
@@ -242,8 +231,8 @@ def test_build_single_fish_motion_auc_plot_tables_writes_expected_tables() -> No
             & (counts_df["laterality"].astype(str) == "ipsi")
             & (counts_df["stim_mode"].astype(str) == "bout")
         ].iloc[0]
-        assert int(gene_ipsi_bout["n_total"]) == 2
-        assert int(gene_ipsi_bout["n_responsive_used"]) == 2
+        assert int(gene_ipsi_bout["n_total"]) == 1
+        assert int(gene_ipsi_bout["n_responsive_used"]) == 1
         assert int(gene_ipsi_bout["n_low_used"]) == 0
         assert int(gene_ipsi_bout["n_other"]) == 0
         assert out["ordered_genes"] == ["sst1.1"]
@@ -295,3 +284,35 @@ def test_build_single_fish_motion_auc_plot_tables_fails_fast_on_missing_midline(
             assert "Missing midline JSON" in str(exc)
         else:
             raise AssertionError("expected missing-midline failure")
+
+
+def test_geometry_first_gene_rois_keeps_retained_identified_rois_once_per_gene() -> None:
+    from codeants_2pf_hcr.traces import _geometry_first_gene_rois
+
+    detail = pd.DataFrame(
+        {
+            "plane_idx": [0, 0, 5, 0],
+            "func_label": [1, 2, 3, 4],
+            "identity_label": ["sst1.1/cort", "pth2", "pth2", ""],
+            "has_identity_assigned": [True, True, True, False],
+            "is_retained_one_per_anatomy_cell": [True, False, True, True],
+            "response_class": ["responsive", "responsive", "low activity", "responsive"],
+            "response_is_active": [True, True, False, True],
+            "bpi_category": ["bout-responsive"] * 4,
+        }
+    )
+    out = _geometry_first_gene_rois(detail)
+    # ROI 2 is not the retained ROI of its cell; ROI 4 has no identity; the co-labelled ROI joins both genes.
+    assert sorted(zip(out["gene"], out["func_label"])) == [("cort", 1), ("pth2", 3), ("sst1.1", 1)]
+
+
+def test_geometry_first_gene_rois_requires_dedup_columns() -> None:
+    from codeants_2pf_hcr.traces import _geometry_first_gene_rois
+
+    detail = pd.DataFrame({"plane_idx": [0], "func_label": [1], "identity_label": ["pth2"], "has_identity_assigned": [True]})
+    try:
+        _geometry_first_gene_rois(detail)
+    except RuntimeError as exc:
+        assert "rerun assign-hcr-identity" in str(exc)
+    else:
+        raise AssertionError("expected missing dedup columns to fail")

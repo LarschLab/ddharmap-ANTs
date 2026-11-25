@@ -1937,7 +1937,6 @@ def render_single_fish_50l_composite(
             run_config=run_config_d,
             suite2p_root=Path(suite2p_root),
             detail_csv=detail_csv_p,
-            hcr_status_csv=hcr_status_csv_p,
             midline_json=midline_json_p,
             accepted_midline_sidecar=accepted_midline_sidecar_p,
             points_csv=points_csv_p,

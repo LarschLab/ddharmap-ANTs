@@ -634,6 +634,32 @@ def _compute_laterality_for_auc(roi_side: str | None, stim_side: str | None) -> 
     return "ipsi" if roi_side == stim_side else "contra"
 
 
+def _geometry_first_gene_rois(detail_df: pd.DataFrame) -> pd.DataFrame:
+    """Return one row per (gene, retained ROI) for identity-assigned anatomy cells.
+
+    Uses the ROI master's geometry-first dedup (``is_retained_one_per_anatomy_cell``,
+    written by assign-hcr-identity since 2026-11-25), so each identified anatomy cell
+    contributes exactly one ROI, chosen by geometry and never by response. Genes come
+    from ``identity_label`` split on "/" (a co-labelled cell appears once per gene).
+
+    Raises:
+        RuntimeError: if the master predates the geometry-first dedup columns.
+    """
+    required = {"has_identity_assigned", "is_retained_one_per_anatomy_cell", "identity_label"}
+    missing = sorted(required - set(detail_df.columns))
+    if missing:
+        raise RuntimeError(
+            f"[56i] functional_roi_activity_identity.csv lacks {missing}; rerun assign-hcr-identity "
+            "(geometry-first dedup, decision 2026-11-25) before building gene AUC tables."
+        )
+    keep = _as_bool_series(detail_df["has_identity_assigned"]) & _as_bool_series(detail_df["is_retained_one_per_anatomy_cell"])
+    rois = detail_df.loc[keep, ["plane_idx", "func_label", "identity_label", "response_class", "response_is_active", "bpi_category"]].copy()
+    rois["gene"] = rois.pop("identity_label").astype(str).str.split("/")
+    rois = rois.explode("gene")
+    rois["gene"] = rois["gene"].str.strip()
+    return rois[rois["gene"] != ""].reset_index(drop=True)
+
+
 def build_single_fish_motion_auc_plot_tables(
     *,
     fish_dir: str | Path,
@@ -642,7 +668,6 @@ def build_single_fish_motion_auc_plot_tables(
     run_config: dict[str, Any] | None = None,
     suite2p_root: str | Path | None = None,
     detail_csv: str | Path | None = None,
-    hcr_status_csv: str | Path | None = None,
     midline_json: str | Path | None = None,
     accepted_midline_sidecar: str | Path | None = None,
     experiment_log_csv: str | Path | None = None,
@@ -661,7 +686,6 @@ def build_single_fish_motion_auc_plot_tables(
     rc = run_config if isinstance(run_config, dict) else {}
     out_reg_p = Path(out_reg)
     detail_csv_p = Path(detail_csv) if detail_csv is not None else (out_reg_p / "functional_roi_activity_identity.csv")
-    hcr_status_csv_p = Path(hcr_status_csv) if hcr_status_csv is not None else (out_reg_p / "hcr_activity_status.csv")
     midline_json_p = Path(midline_json) if midline_json is not None else (out_reg_p / "midline_params_func_ref.json")
     points_csv_p = Path(points_csv) if points_csv is not None else (out_reg_p / "motion_auc_plot_points.csv")
     counts_csv_p = Path(counts_csv) if counts_csv is not None else (out_reg_p / "motion_auc_plot_counts.csv")
@@ -670,19 +694,12 @@ def build_single_fish_motion_auc_plot_tables(
 
     if not detail_csv_p.exists():
         raise RuntimeError(f"[56i] Missing master ROI table: {detail_csv_p} (run [50i] first).")
-    if not hcr_status_csv_p.exists():
-        raise RuntimeError(f"[56i] Missing HCR activity status table: {hcr_status_csv_p} (run [50] first).")
 
     detail_df = pd.read_csv(detail_csv_p)
-    status_df = pd.read_csv(hcr_status_csv_p)
     if "fish_id" in detail_df.columns:
         detail_df = detail_df[detail_df["fish_id"].astype(str) == str(fish_id)].copy()
-    if "fish_id" in status_df.columns:
-        status_df = status_df[status_df["fish_id"].astype(str) == str(fish_id)].copy()
     if detail_df.empty:
         raise RuntimeError("[56i] functional_roi_activity_identity.csv is empty for the current fish.")
-    if status_df.empty:
-        raise RuntimeError("[56i] hcr_activity_status.csv is empty for the current fish.")
 
     if accepted_midline_sidecar is not None:
         midline_context = load_accepted_anatomy_midline_context(
@@ -978,76 +995,44 @@ def build_single_fish_motion_auc_plot_tables(
     counts_all["n_other"] = counts_all["n_total"] - counts_all["n_responsive_used"] - counts_all["n_low_used"]
     counts_all["group"] = "All neurons"
 
-    onplane_status_df = status_df[status_df["functional_status"].astype(str) != "out-of-plane anatomy label"].copy()
-    onplane_status_df["selected_plane_idx"] = pd.to_numeric(onplane_status_df["selected_plane"], errors="coerce")
-    onplane_status_df["selected_func_label_int"] = pd.to_numeric(onplane_status_df["selected_func_label"], errors="coerce")
-    status_panel_df = (
-        onplane_status_df.assign(_join_key=1)
+    # Identified-gene groups: geometry-first route (decision 2026-11-25). Each identified
+    # anatomy cell is represented by its one retained ROI (is_retained_one_per_anatomy_cell,
+    # chosen by geometry only); a co-labelled cell joins every gene in identity_label.
+    gene_rois_df = _geometry_first_gene_rois(detail_side_df)
+    gene_panel_df = (
+        gene_rois_df.assign(_join_key=1)
         .merge(panel_keys.assign(_join_key=1), on="_join_key", how="inner")
         .drop(columns=["_join_key"])
+        .merge(
+            roi_panel_df[["plane_idx", "func_label", "laterality", "stim_mode", "auc_dff", "n_trials"]],
+            on=["plane_idx", "func_label", "laterality", "stim_mode"],
+            how="left",
+        )
     )
-    status_panel_df = status_panel_df.merge(
-        roi_panel_df[
-            [
-                "plane_idx",
-                "func_label",
-                "laterality",
-                "stim_mode",
-                "auc_dff",
-                "n_trials",
-                "roi_side",
-                "roi_side_valid",
-                "response_class",
-                "response_is_active",
-                "bpi_category",
-                "suite2p_activity_class",
-                "suite2p_is_cell",
-            ]
-        ],
-        left_on=["selected_plane_idx", "selected_func_label_int", "laterality", "stim_mode"],
-        right_on=["plane_idx", "func_label", "laterality", "stim_mode"],
-        how="left",
-        suffixes=("", "_roi"),
-    )
-    status_panel_df["panel_usable"] = np.isfinite(status_panel_df["auc_dff"])
-    status_panel_df["selected_response_is_active"] = status_panel_df["response_is_active"].map(lambda v: bool(v) if pd.notna(v) else False)
-    status_panel_df["selected_response_class"] = status_panel_df["response_class"].fillna(cfg.response_unavailable_class).astype(str)
+    gene_panel_df["panel_usable"] = np.isfinite(gene_panel_df["auc_dff"])
+    gene_panel_df["bpi_category"] = gene_panel_df["bpi_category"].fillna(cfg.response_unavailable_class).astype(str)
 
-    gene_points_df = status_panel_df[status_panel_df["panel_usable"]].copy()
-    gene_points_df = gene_points_df.sort_values(
-        ["gene", "selected_plane_idx", "selected_func_label_int", "laterality", "stim_mode", "anat_label", "conf_label"]
-    )
-    n_gene_point_rows_raw = int(len(gene_points_df))
-    gene_points_df = gene_points_df.drop_duplicates(
-        subset=["gene", "selected_plane_idx", "selected_func_label_int", "laterality", "stim_mode"],
-        keep="first",
-    ).copy()
-    n_gene_point_rows_dedup = int(len(gene_points_df))
+    gene_points_df = gene_panel_df[gene_panel_df["panel_usable"]].copy()
     gene_points_df["group"] = gene_points_df["gene"].astype(str)
     gene_points_df["population"] = "identified_gene"
     gene_points_df["group_type"] = "gene"
-    gene_points_df["plane_idx"] = gene_points_df["selected_plane_idx"].astype(int)
-    gene_points_df["func_label"] = gene_points_df["selected_func_label_int"].astype(int)
-    gene_points_df["response_class"] = gene_points_df["selected_response_class"]
-    gene_points_df["response_is_active"] = gene_points_df["selected_response_is_active"].astype(bool)
-    gene_points_df["bpi_category"] = gene_points_df["bpi_category"].fillna(cfg.response_unavailable_class).astype(str)
     gene_points_df["point_label_id"] = gene_points_df.apply(
         lambda row: f"gene:{row['gene']}:p{int(row['plane_idx'])}:f{int(row['func_label'])}",
         axis=1,
     )
 
     counts_gene = (
-        status_panel_df.groupby(["gene", "laterality", "stim_mode"], as_index=False)
+        gene_panel_df.groupby(["gene", "laterality", "stim_mode"], as_index=False)
         .agg(
-            n_responsive_used=("panel_usable", lambda s: int(((s.astype(bool)) & (status_panel_df.loc[s.index, "selected_response_is_active"].astype(bool))).sum())),
-            n_low_used=("panel_usable", lambda s: int(((s.astype(bool)) & (status_panel_df.loc[s.index, "selected_response_class"].astype(str).eq(cfg.response_low_class))).sum())),
+            n_responsive_used=("panel_usable", lambda s: int(((s.astype(bool)) & (gene_panel_df.loc[s.index, "response_is_active"].astype(bool))).sum())),
+            n_low_used=("panel_usable", lambda s: int(((s.astype(bool)) & (gene_panel_df.loc[s.index, "response_class"].astype(str).eq(cfg.response_low_class))).sum())),
             n_total=("panel_usable", "size"),
         )
     )
     counts_gene["n_other"] = counts_gene["n_total"] - counts_gene["n_responsive_used"] - counts_gene["n_low_used"]
     counts_gene = counts_gene.rename(columns={"gene": "group"})
 
-    genes_present = sorted(set(onplane_status_df["gene"].dropna().astype(str).tolist()))
+    genes_present = sorted(set(gene_rois_df["gene"].astype(str).tolist()))
     ordered_genes = [gene for gene in gene_order if gene in genes_present]
     ordered_genes.extend([gene for gene in genes_present if gene not in ordered_genes])
     group_order = ["All neurons"] + ordered_genes
@@ -1141,7 +1126,7 @@ def build_single_fish_motion_auc_plot_tables(
             f"[56i] plot counts -> {counts_csv_p}",
             (
                 f"[56i] plotted points: all neurons={len(all_points_df)}; "
-                f"gene rows raw={n_gene_point_rows_raw}; gene rows deduped={n_gene_point_rows_dedup}"
+                f"gene points (geometry-first, one ROI per identified cell)={len(gene_points_df)}"
             ),
         ]
     )

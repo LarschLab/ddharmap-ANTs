@@ -6048,9 +6048,8 @@ def run_single_fish_make_motion_auc_tables_stage(
         "motion_auc_roi_panels.csv",
     ))
     master = canonical / "functional_roi_activity_identity.csv"
-    status_csv = canonical / "hcr_activity_status.csv"
     inputs = tuple(describe_manifest_path(path) for path in (
-        master, status_csv, midline, scored_windows,
+        master, midline, scored_windows,
     ))
     try:
         if any(path.exists() for path in outputs_paths) and not force_recompute:
@@ -6063,7 +6062,7 @@ def run_single_fish_make_motion_auc_tables_stage(
         build_single_fish_motion_auc_plot_tables(
             fish_dir=paths.fish_dir, fish_id=config.fish_id,
             out_reg=stage_root, suite2p_root=paths.functional_suite2p_dir,
-            detail_csv=master, hcr_status_csv=status_csv,
+            detail_csv=master,
             accepted_midline_sidecar=midline,
             scored_windows_csv=scored_windows,
             points_csv=outputs_paths[0], counts_csv=outputs_paths[1],

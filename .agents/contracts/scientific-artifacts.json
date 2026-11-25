@@ -447,7 +447,7 @@
       "artifact_kind": "figure",
       "renderer_owner": "codeants_2pf_hcr.plots.analysis",
       "question": "Do identified molecular populations respond differently to bout-like and continuous stimuli? (Trace restoration approved by Danin 2026-10-12.)",
-      "scope": "HCR-centric identified-cell activity",
+      "scope": "Identified-cell activity, geometry-first route (decision 2026-11-25); donuts are HCR-label status",
       "authoritative_sources": [
         "motion_auc_plot_points.csv",
         "motion_auc_roi_panels.csv",
@@ -456,13 +456,13 @@
         "scored_stimulus_windows.csv",
         "Suite2p F.npy via scoring dF/F loader"
       ],
-      "population": "High-quality identified functional ROIs with authoritative response or low-activity status and valid unilateral trial windows.",
+      "population": "High-quality identified functional ROIs, one retained ROI per identity-assigned anatomy cell (ROI master has_identity_assigned & is_retained_one_per_anatomy_cell, via [56i] points), with authoritative response or low-activity status and valid unilateral trial windows.",
       "filters": [
         "Use persisted gene/ROI cell sets and left/right midline sides.",
         "Exclude bilateral stimuli and suite2p_is_cell false.",
         "Keep suppressed-only cells regardless of BPI availability."
       ],
-      "denominator": "One trace per distinct (gene, plane_idx, func_label) per condition; equal-cell gene mean. Donuts count HCR labels separately.",
+      "denominator": "One trace per distinct (gene, plane_idx, func_label) per condition, i.e. one per identified anatomy cell; equal-cell gene mean. Donuts count HCR labels separately (hcr_activity_status.csv).",
       "units": {
         "trace": "trial-baseline-subtracted dF/F",
         "time": "seconds relative to stimulus appearance",
@@ -480,12 +480,14 @@
       "forbidden_reinterpretations": [
         "Do not replace stimulus-locked traces with primary AUC bars.",
         "Do not rebuild molecular identity or drop suppressed-only cells.",
-        "Do not use legacy activity flags as response status or reinterpret unavailable cells as low activity."
+        "Do not use legacy activity flags as response status or reinterpret unavailable cells as low activity.",
+        "Do not take gene trace ROIs from the response-preferring HCR-centric selection (hcr_activity_status selected_plane/selected_func_label); use the geometry-first [56i] points."
       ],
       "validation_tests": [
         "tests/test_plots_analysis.py::test_single_fish_56h_draws_individual_traces_and_gene_means",
         "tests/test_plots_analysis.py::test_single_fish_56h_requires_current_windows_and_trace_inputs",
-        "tests/test_pipeline.py::test_make_figures_writer_stages_declared_figure_artifacts"
+        "tests/test_pipeline.py::test_make_figures_writer_stages_declared_figure_artifacts",
+        "tests/test_traces.py::test_geometry_first_gene_rois_keeps_retained_identified_rois_once_per_gene"
       ]
     },
     {
