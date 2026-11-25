@@ -2099,6 +2099,63 @@ def _semantic_exact_cell_equal(control_value: Any, staged_value: Any) -> bool:
     return control_text.lower() == staged_text.lower()
 
 
+def _one_roi_per_anatomy_cell_violations(rows: tuple[dict[str, str], ...]) -> int:
+    """Count eligible anatomy cells whose retained-ROI count is not exactly one.
+
+    Eligible: ``has_unique_anat_match`` true and an integer-valued ``selected_anat_label``
+    (the rule of ``matching.annotate_one_roi_per_anatomy_cell``), grouped per fish.
+    """
+    truthy = {"true", "1", "yes"}
+    retained_per_cell: dict[tuple[str, int], int] = {}
+    for row in rows:
+        if str(row.get("has_unique_anat_match", "")).strip().lower() not in truthy:
+            continue
+        try:
+            label = float(row.get("selected_anat_label", ""))
+        except ValueError:
+            continue
+        if not math.isfinite(label) or label != int(label):
+            continue
+        cell = (str(row.get("fish_id", "")), int(label))
+        retained = str(row.get("is_retained_one_per_anatomy_cell", "")).strip().lower() in truthy
+        retained_per_cell[cell] = retained_per_cell.get(cell, 0) + int(retained)
+    return sum(1 for count in retained_per_cell.values() if count != 1)
+
+
+def _append_appended_column_checks(
+    checks: list[StageCheckRecord],
+    *,
+    spec: StageOutputSpec,
+    staged_path: Path,
+) -> None:
+    """Require a newer writer's appended columns in staged output, whatever the control has."""
+    if not spec.appended_columns:
+        return
+    staged_header = _csv_header(staged_path) or ()
+    missing = tuple(column for column in spec.appended_columns if column not in staged_header)
+    checks.append(
+        StageCheckRecord(
+            label=f"appended columns present: {spec.label}",
+            status="fail" if missing else "pass",
+            detail="Columns appended by the current writer must be present in staged output.",
+            expected=f"{len(spec.appended_columns)} appended columns",
+            observed=f"missing={','.join(missing) or 'none'}",
+        )
+    )
+    if missing or "is_retained_one_per_anatomy_cell" not in spec.appended_columns:
+        return
+    violations = _one_roi_per_anatomy_cell_violations(_csv_dict_rows(staged_path) or ())
+    checks.append(
+        StageCheckRecord(
+            label=f"one retained ROI per anatomy cell: {spec.label}",
+            status="fail" if violations else "pass",
+            detail="Each eligible anatomy cell keeps exactly one ROI (geometry-first dedup, decision 2026-11-25).",
+            expected="0 anatomy cells with != 1 retained ROI",
+            observed=str(violations),
+        )
+    )
+
+
 def _append_keyed_csv_comparison_checks(
     checks: list[StageCheckRecord],
     *,
@@ -2156,15 +2213,19 @@ def _append_keyed_csv_comparison_checks(
     )
 
     shared_keys = sorted(set(control_by_key) & set(staged_by_key))
+    # Appended columns are compared like declared exact columns once the control has them.
+    exact_columns = spec.exact_columns + tuple(
+        column for column in spec.appended_columns if column in control_header and column in staged_header
+    )
     exact_mismatches = 0
     for key in shared_keys:
         control_row = control_by_key[key]
         staged_row = staged_by_key[key]
-        for column in spec.exact_columns:
+        for column in exact_columns:
             if not _semantic_exact_cell_equal(control_row.get(column, ""), staged_row.get(column, "")):
                 exact_mismatches += 1
-    if spec.exact_columns:
-        max_warn_cells = int(math.ceil(len(shared_keys) * len(spec.exact_columns) * float(spec.exact_warn_max_fraction)))
+    if exact_columns:
+        max_warn_cells = int(math.ceil(len(shared_keys) * len(exact_columns) * float(spec.exact_warn_max_fraction)))
         exact_status = "pass" if exact_mismatches == 0 else ("warn" if max_warn_cells > 0 and exact_mismatches <= max_warn_cells else "fail")
         checks.append(
             StageCheckRecord(
@@ -2172,7 +2233,7 @@ def _append_keyed_csv_comparison_checks(
                 status=exact_status,
                 detail="Declared exact-match columns should match for shared keyed rows.",
                 expected=(
-                    f"0 mismatched cells across {len(spec.exact_columns)} columns"
+                    f"0 mismatched cells across {len(exact_columns)} columns"
                     if max_warn_cells <= 0
                     else f"0 exact preferred; warn <= {max_warn_cells} cells ({spec.exact_warn_max_fraction:g} fraction)"
                 ),
@@ -2758,6 +2819,7 @@ def _build_staged_comparison_checks(paths: PipelinePaths, stage_name: str) -> tu
             )
             continue
         if spec.parity in {"csv_shape", "csv_shape_warn"}:
+            _append_appended_column_checks(checks, spec=spec, staged_path=staged_path)
             staged_rows = _csv_rows(staged_path)
             control_rows = _csv_rows(control_path)
             staged_header = staged_rows[0] if staged_rows else ()

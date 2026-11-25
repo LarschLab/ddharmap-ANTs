@@ -249,8 +249,19 @@ def _add_make_figures_bpi_render_columns(csv_path: Path) -> None:
     df.to_csv(csv_path, index=False)
 
 
+def _add_geometry_first_dedup_columns(csv_path: Path) -> None:
+    """Rewrite an identity master as the current assign writer would (with the dedup columns)."""
+    import pandas as pd
+
+    from codeants_2pf_hcr.matching import annotate_geometry_first_roi_dedup
+
+    annotate_geometry_first_roi_dedup(pd.read_csv(csv_path), {}).to_csv(csv_path, index=False)
+
+
 def _make_minimal_staged_outputs(fish_dir: Path) -> None:
     registration_dir = fish_dir / "03_analysis" / "functional" / "registration"
+    # Control and staged both come from the current writer, so parity is exact.
+    _add_geometry_first_dedup_columns(registration_dir / "functional_roi_activity_identity.csv")
     plots_dir = fish_dir / "04_plots"
     pipeline_outputs = fish_dir / "03_analysis" / "functional" / "pipeline_outputs"
     assign_dir = pipeline_outputs / "assign-hcr-identity" / "registration"
@@ -397,6 +408,7 @@ def _write_roi_identity_csv(path: Path, rows: list[dict[str, str]]) -> None:
     for row in rows:
         lines.append(",".join(str(row.get(column, "")) for column in header))
     path.write_text("\n".join(lines) + "\n")
+    _add_geometry_first_dedup_columns(path)
 
 
 def _write_recompute_identity_csv(path: Path, rows: list[dict[str, str]]) -> None:
@@ -4220,6 +4232,56 @@ def test_compare_staged_allows_keyed_row_reorder_with_byte_warning(tmp_path: Pat
     assert any(check.label == "comparison CSV keyed rows: staged canonical export: functional_roi_activity_identity.csv" and check.status == "pass" for check in manifest.checks)
 
 
+def _compare_identity_master(tmp_path: Path, control_df, staged_df):
+    """Compare a hand-made control and staged identity master in the export stage."""
+    fish_dir = _make_minimal_fish(tmp_path)
+    _make_minimal_staged_outputs(fish_dir)
+    functional = fish_dir / "03_analysis" / "functional"
+    control_df.to_csv(functional / "registration" / "functional_roi_activity_identity.csv", index=False)
+    staged_df.to_csv(
+        functional / "pipeline_outputs" / "export-canonical-tables" / "registration" / "functional_roi_activity_identity.csv",
+        index=False,
+    )
+    manifest = build_single_fish_compare_staged_manifest(
+        SingleFishPipelineConfig(fish_id=fish_dir.name, local_root=tmp_path, strict=True),
+        "export-canonical-tables",
+    )
+    return {check.label.split(": ")[0]: check.status for check in manifest.checks if "functional_roi_activity_identity" in check.label}
+
+
+def _identity_master_rows(n: int = 2):
+    import pandas as pd
+
+    from codeants_2pf_hcr.matching import annotate_geometry_first_roi_dedup
+
+    rows = pd.DataFrame([_roi_identity_row(str(i)) for i in range(1, n + 1)])
+    return rows, annotate_geometry_first_roi_dedup(rows, {})
+
+
+def test_compare_staged_fails_when_appended_dedup_columns_are_missing(tmp_path: Path) -> None:
+    old_control, current = _identity_master_rows()
+    statuses = _compare_identity_master(tmp_path, old_control, old_control)
+    assert statuses["appended columns present"] == "fail"
+    statuses = _compare_identity_master(tmp_path / "current", old_control, current)
+    assert statuses["appended columns present"] == "pass"
+    assert statuses["one retained ROI per anatomy cell"] == "pass"
+
+
+def test_compare_staged_compares_dedup_columns_exactly_when_control_has_them(tmp_path: Path) -> None:
+    _, current = _identity_master_rows()
+    flipped = current.copy()
+    flipped.loc[0, "anatomy_cell_dedup_outcome"] = "duplicate anatomy cell within session"
+    assert _compare_identity_master(tmp_path, current, flipped)["comparison CSV exact cells"] == "fail"
+
+
+def test_compare_staged_fails_two_retained_rois_for_one_anatomy_cell(tmp_path: Path) -> None:
+    _, current = _identity_master_rows()
+    broken = current.copy()
+    broken["selected_anat_label"] = 7  # both ROIs on one anatomy cell, both still flagged retained
+    broken["is_retained_one_per_anatomy_cell"] = True
+    assert _compare_identity_master(tmp_path, broken, broken)["one retained ROI per anatomy cell"] == "fail"
+
+
 def test_compare_staged_fails_missing_and_extra_keyed_rows(tmp_path: Path) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     _make_minimal_staged_outputs(fish_dir)
@@ -5088,6 +5150,7 @@ def test_export_canonical_tables_writer_assembles_staged_score_and_hcr_sources(t
     for filename in hcr_filenames:
         _copy_csv_with_crlf(registration_dir / filename, hcr_root / filename)
     _copy_csv_with_crlf(registration_dir / "functional_roi_activity_identity.csv", hcr_root / "functional_roi_activity_identity.csv")
+    _add_geometry_first_dedup_columns(hcr_root / "functional_roi_activity_identity.csv")  # as the current assign writer
 
     manifest = run_single_fish_export_canonical_tables_stage(
         SingleFishPipelineConfig(
@@ -5134,6 +5197,7 @@ def test_export_canonical_tables_writer_uses_explicit_hcr_input_root(tmp_path: P
         _copy_csv_with_crlf(registration_dir / filename, hcr_root / filename)
 
     _copy_file(registration_dir / "functional_roi_activity_identity.csv", hcr_root / "functional_roi_activity_identity.csv")
+    _add_geometry_first_dedup_columns(hcr_root / "functional_roi_activity_identity.csv")  # as the current assign writer
     manifest = run_single_fish_export_canonical_tables_stage(
         SingleFishPipelineConfig(
             fish_id=fish_dir.name,

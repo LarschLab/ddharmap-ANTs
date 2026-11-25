@@ -2274,7 +2274,11 @@ def _fish_key(out: pd.DataFrame, fish_col: str) -> pd.Series:
 
 
 def _geometry_dedup_eligible(out: pd.DataFrame, *, anat_col: str, match_col: str) -> tuple[pd.Series, pd.Series]:
-    """Return (eligible mask, integer anatomy label) for geometry-matched ROI rows."""
+    """Return (eligible mask, integer anatomy label) for geometry-matched ROI rows.
+
+    Eligible: ``has_unique_anat_match`` true and an integer-valued anatomy label. When
+    the match column is absent (older tables), any row with a label is eligible.
+    """
     anat = out[anat_col] if anat_col in out.columns else pd.Series(pd.NA, index=out.index)
     anat_key = pd.to_numeric(anat, errors="coerce").astype("Int64")
     if match_col in out.columns:
@@ -2462,8 +2466,11 @@ def annotate_geometry_first_roi_dedup(master_df: pd.DataFrame, plane_to_session:
 
     ``plane_to_session`` maps acquisition ``plane_idx`` to its functional session
     (``stimulus.plane_session_labels``); planes outside it get ``"unknown"``.
-    Only columns are added (``GEOMETRY_FIRST_DEDUP_COLUMNS``); existing values and
-    row count are unchanged.
+    Rows, row order and all other columns are unchanged; the
+    ``GEOMETRY_FIRST_DEDUP_COLUMNS`` are added, or recomputed (overwritten) when the
+    input already has them. Inputs must have a unique index and integer-valued
+    ``selected_anat_label`` (a fractional label raises ``TypeError``); a frame
+    without ``fish_id`` is treated as one fish.
     """
     out = master_df.copy()
     plane = pd.to_numeric(out["plane_idx"], errors="coerce") if "plane_idx" in out.columns else pd.Series(np.nan, index=out.index)

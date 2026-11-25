@@ -21,7 +21,7 @@
 - Carries geometry match status, identity annotation, and post-`[50ia]` response/BPI fields.
 - This is the default source for whole-population analyses and figure filtering.
 - It is not the candidate universe for HCR-centric identified-cell recovery; label-first HCR exports may intentionally evaluate local candidates outside the ROI-centric one-to-one competition outcome.
-- Geometry-first dedup columns (appended by `assign-hcr-identity`, also the manual-identity gate, since 2026-11-25; `matching.annotate_geometry_first_roi_dedup`). They only flag rows; row count and all other values are unchanged. Ranking is geometry only: largest `selected_overlap_px`, then smallest `selected_dist_um`, then `plane_idx`, then `func_label`. Eligible rows are `has_unique_anat_match` with a numeric `selected_anat_label`.
+- Geometry-first dedup columns (appended by `assign-hcr-identity`, also the manual-identity gate, since 2026-11-25; `matching.annotate_geometry_first_roi_dedup`). They only flag rows: row count, order and all other columns are unchanged (the nine columns themselves are recomputed if already present). Ranking is geometry only: largest `selected_overlap_px`, then smallest `selected_dist_um`, then `plane_idx`, then `func_label`. Eligible rows are `has_unique_anat_match` with an integer-valued `selected_anat_label`. The stage parity check requires all nine columns in staged output, compares them exactly when the control has them, and checks one retained ROI per eligible anatomy cell.
   - `session_label`: functional session of `plane_idx` from preprocessing metadata (`stimulus.plane_session_labels`; `single_context` without metadata, `unknown` for unmapped planes).
   - Session level (same as the multiFish columns): `dedup_group_key`, `dedup_rank_within_session_anat`, `is_multiplane_duplicate_roi`, `is_retained_after_multiplane_dedup` (True for non-eligible rows), `dedup_outcome` (`not eligible` / `retained unique` / `retained best geometry` / `duplicate anatomy label within session`).
   - Cell level (the counting unit, one ROI per anatomy cell per fish across planes and sessions): `anatomy_cell_dedup_rank` (1 = retained, NA if not eligible), `is_retained_one_per_anatomy_cell` (False for non-eligible rows), `anatomy_cell_dedup_outcome` (`not eligible` / `retained unique` / `retained best geometry` / `duplicate anatomy cell within session` / `duplicate anatomy cell across sessions`, relative to the retained ROI's session).
@@ -101,7 +101,7 @@ These tables keep their schemas and writers, but their selection prefers a respo
 - Authority:
   - identified-cell responsive trace-ready export written by `[50]`
 - Response-positive trace-ready mapping keyed by accepted HCR/anatomy labels.
-- Valid for identified-cell activity analyses only.
+- Response-aware HCR-centric view (non-primary since 2026-11-25): not for identified-cell counts or marker-vs-all comparisons; use the ROI master's geometry-first columns (`scientific-policy.md`).
 
 ## Concept authorities
 
@@ -128,7 +128,7 @@ These tables keep their schemas and writers, but their selection prefers a respo
 
 ## Manual ex-vivo identity source (2026-10-06)
 
-`assign-hcr-identity --identity-source manual_exvivo` consumes a manual aligned bundle (`structural/ex_vivo/manual_identity/<dataset>/exports/<rev>/aligned`) with the HCR file contract: per-gene `*_cp_masks_in_2p_{labels_uint16.tif,matches,final_pairs,review}.csv`, `*_warp_meta.json`, and `hcr_label_metrics.csv`. All seven assign outputs keep their names and schemas; in HCR-centric tables `conf_label` is the ex-vivo Cellpose mask ID and `conf_mask` points at the manual aligned labels. The manual identity gate first writes only the two ROI-centric tables plus a `warn` manifest (`identity_gate=awaiting_continuation`); continuation must reproduce them byte for byte. The persisted assign manifest's `identity_source` disables HCR-route control parity in assign, export-canonical-tables, make-qa-report, and make-figures. Complete calls (negatives, uncertain, unassessable, issues) and the per-label audit stay in the export folder. See `docs/manual-hcr-identity-gui.md`.
+`assign-hcr-identity --identity-source manual_exvivo` consumes a manual aligned bundle (`structural/ex_vivo/manual_identity/<dataset>/exports/<rev>/aligned`) with the HCR file contract: per-gene `*_cp_masks_in_2p_{labels_uint16.tif,matches,final_pairs,review}.csv`, `*_warp_meta.json`, and `hcr_label_metrics.csv`. All seven assign outputs keep their names and schemas (the ROI master also gains the geometry-first dedup columns, as for the automated route); in HCR-centric tables `conf_label` is the ex-vivo Cellpose mask ID and `conf_mask` points at the manual aligned labels. The manual identity gate first writes only the two ROI-centric tables plus a `warn` manifest (`identity_gate=awaiting_continuation`); continuation must reproduce them byte for byte. The persisted assign manifest's `identity_source` disables HCR-route control parity in assign, export-canonical-tables, make-qa-report, and make-figures. Complete calls (negatives, uncertain, unassessable, issues) and the per-label audit stay in the export folder. See `docs/manual-hcr-identity-gui.md`.
 
 ## Single-fish early display summary and signed responses (2026-10-13)
 
