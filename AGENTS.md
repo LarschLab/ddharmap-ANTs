@@ -80,6 +80,7 @@ Use repo/vault routing only when the request requires local files, durable updat
 - `.agents/references/cache-rerun-policy.md` - stale outputs and minimum rerun sequence.
 - `.agents/references/current-state.md` - where the work stands now, mixed migration status and practical warnings.
 - `.agents/references/pipeline-operations.md` - running, replaying, verifying and exporting a fish (run types, job results, review HTML, locations).
+- `.agents/references/fish-folder-layout.md` - lab NAS fish-folder structure (`01_raw`, `02_reg` registration folders, `03_analysis`, `04_plots`) and where agent outputs must go.
 - `.agents/references/agentic-workflow-roadmap.md` - living status board for staged pipeline/agentic workflow migration.
 - `.agents/references/recent-changes.md` - index/compat pointer for workflow-specific rolling logs.
 - `.agents/references/recent-changes-single-fish.md` - single-fish rolling handoff log.
