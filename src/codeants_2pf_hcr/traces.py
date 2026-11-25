@@ -954,7 +954,13 @@ def build_single_fish_motion_auc_plot_tables(
             {"laterality": "contra", "stim_mode": "continuous"},
         ]
     )
-    all_points_df = roi_panel_df.copy()
+    # "All neurons" follows the identified-cell rule (Danin, 2026-11-25): one retained ROI per anatomy
+    # cell (geometry-first dedup), so ROIs without an anatomy match and second views of a cell are excluded.
+    gene_rois_df = _geometry_first_gene_rois(detail_side_df)  # also checks the dedup columns exist
+    retained_cell_keys = detail_side_df.loc[
+        _as_bool_series(detail_side_df["is_retained_one_per_anatomy_cell"]), ["plane_idx", "func_label"]
+    ].drop_duplicates()
+    all_points_df = roi_panel_df.merge(retained_cell_keys, on=["plane_idx", "func_label"], how="inner")
     all_points_df["group"] = "All neurons"
     all_points_df["population"] = "all_neurons"
     all_points_df["group_type"] = "all"
@@ -965,7 +971,7 @@ def build_single_fish_motion_auc_plot_tables(
 
     all_count_rois = detail_side_df[
         ["plane_idx", "func_label", "response_class", "response_is_active", "roi_side", "roi_side_valid"]
-    ].copy()
+    ].merge(retained_cell_keys, on=["plane_idx", "func_label"], how="inner")
     if accepted_midline_sidecar is not None:
         # The accepted Q7 global panel is a left/right-only analysis.  Midline
         # and unknown rows remain visible in the spatial Q2 grids but cannot
@@ -998,7 +1004,6 @@ def build_single_fish_motion_auc_plot_tables(
     # Identified-gene groups: geometry-first route (decision 2026-11-25). Each identified
     # anatomy cell is represented by its one retained ROI (is_retained_one_per_anatomy_cell,
     # chosen by geometry only); a co-labelled cell joins every gene in identity_label.
-    gene_rois_df = _geometry_first_gene_rois(detail_side_df)
     gene_panel_df = (
         gene_rois_df.assign(_join_key=1)
         .merge(panel_keys.assign(_join_key=1), on="_join_key", how="inner")

@@ -215,16 +215,18 @@ def test_build_single_fish_motion_auc_plot_tables_writes_expected_tables() -> No
         assert set(points_df["group"].astype(str)) == {"All neurons", "sst1.1"}
         assert len(points_df[points_df["group"].astype(str) == "sst1.1"]) == 2
         assert len(roi_panel_df) == 4
+        assert set(points_df.loc[points_df["group"].astype(str) == "All neurons", "func_label"]) == {1}
 
         all_ipsi_bout = counts_df[
             (counts_df["group"].astype(str) == "All neurons")
             & (counts_df["laterality"].astype(str) == "ipsi")
             & (counts_df["stim_mode"].astype(str) == "bout")
         ].iloc[0]
-        assert int(all_ipsi_bout["n_total"]) == 2
+        # ROI 2 is not its anatomy cell's retained ROI, so "All neurons" counts one cell (decision 2026-11-25).
+        assert int(all_ipsi_bout["n_total"]) == 1
         assert int(all_ipsi_bout["n_responsive_used"]) == 1
         assert int(all_ipsi_bout["n_low_used"]) == 0
-        assert int(all_ipsi_bout["n_other"]) == 1
+        assert int(all_ipsi_bout["n_other"]) == 0
 
         gene_ipsi_bout = counts_df[
             (counts_df["group"].astype(str) == "sst1.1")
