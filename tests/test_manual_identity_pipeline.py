@@ -13,6 +13,7 @@ tifffile = pytest.importorskip('tifffile')
 
 from codeants_2pf_hcr import manual_identity_pipeline as mip
 from codeants_2pf_hcr.manual_identity import AnnotationSession, Dataset
+from codeants_2pf_hcr.matching import GEOMETRY_FIRST_DEDUP_COLUMNS
 
 FISH = 'Z001_f01'
 SHAPE = (8, 40, 40)
@@ -129,7 +130,8 @@ def test_prepare_review_gate_writes_roi_tables_at_assign_location(tmp_path):
     assert list(lookup.columns) == ['anat_label', 'identity_label', 'identity_gene_count', 'identity_genes']
     roi = pd.read_csv(assign / 'functional_roi_activity_identity.csv', keep_default_na=False)
     score = pd.read_csv(fish / '03_analysis/functional/derived/score-activity-bpi/registration/functional_roi_activity_identity.csv')
-    assert list(roi.columns) == list(score.columns)
+    assert list(roi.columns) == list(score.columns) + list(GEOMETRY_FIRST_DEDUP_COLUMNS)
+    assert roi.is_retained_one_per_anatomy_cell.tolist() == [True, True, True, False]
     assert roi.identity_label.tolist() == ['sst1.2/pth2', 'sst1.2', '', '']
     assert roi.identity_display_label.tolist()[2:] == ['no identity assigned'] * 2
     assert not (assign / 'hcr_activity_status.csv').exists()

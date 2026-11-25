@@ -19,9 +19,9 @@ from .context import (
     preprocess_anatomy_uint8_stage,
     resolve_fish_context,
 )
-from .matching import annotate_session_anat_label_duplicates
+from .matching import annotate_geometry_first_roi_dedup
 from .segmentation import AnatomyCellposeConfig, run_anatomy_cellpose_stage
-from .stimulus import discover_functional_sessions
+from .stimulus import plane_session_labels
 
 
 @dataclass(frozen=True)
@@ -158,21 +158,6 @@ def _load_multifish_match_outputs_from_disk(outdir: str | Path) -> dict[str, pd.
         if path.exists():
             loaded[key] = pd.read_csv(path)
     return loaded
-
-
-def _plane_session_labels(fish_dir: Path, fish_id: str, plane_values: list[int]) -> dict[int, str]:
-    sessions = discover_functional_sessions(fish_dir, fish_id)
-    plane_to_session: dict[int, str] = {}
-    for session in sessions:
-        session_label = str(session.get("session_label") or "unknown")
-        for plane in session.get("output_planes", []) or []:
-            try:
-                plane_to_session[int(plane)] = session_label
-            except Exception:
-                pass
-    if not plane_to_session and plane_values:
-        plane_to_session = {int(plane): "single_context" for plane in plane_values}
-    return plane_to_session
 
 
 def _count_mask_labels(path: Path | None) -> int | None:
@@ -419,14 +404,8 @@ def run_multifish_functional_anatomy_match_stage(config: MultiFishFunctionalAnat
                 planes = sorted(pd.to_numeric(df["plane_idx"], errors="coerce").dropna().astype(int).unique().tolist())
             else:
                 planes = []
-            session_map = _plane_session_labels(fish_dir, str(fish_id), planes)
-            if "plane_idx" in df.columns:
-                plane_series = pd.to_numeric(df["plane_idx"], errors="coerce")
-                df["session_label"] = plane_series.map(lambda value: session_map.get(int(value), "unknown") if pd.notna(value) else "unknown")
-            else:
-                df["session_label"] = "unknown"
+            df = annotate_geometry_first_roi_dedup(df, plane_session_labels(fish_dir, str(fish_id), planes))
             df["multifish_source_csv"] = str(source_csv)
-            df = annotate_session_anat_label_duplicates(df)
             detail_frames.append(df)
             summary_rows.append(
                 _multifish_match_summary_row(

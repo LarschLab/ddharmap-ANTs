@@ -76,6 +76,9 @@ class HcrActivityExportConfig:
     response_summary_unavailable: str = "Response unavailable"
     response_class_unavailable: str = "response unavailable"
     hcr_activity_match_policy: str = "hcr_anat_first_local_geometry_response_v5_identified_priority"
+    # Response-aware selection: a non-primary view since decision 2026-11-25. Identified-cell
+    # activity inference uses the ROI master's geometry-first flags
+    # (has_identity_assigned & is_retained_one_per_anatomy_cell); see annotate_geometry_first_roi_dedup.
     selection_rule: str = "hcr_matched_anat_label_then_local_geometry_prefer_responsive_then_low"
     hcr_out_of_plane: str = "out-of-plane anatomy label"
     hcr_in_plane_responsive: str = "in-plane responsive ROI"
@@ -2263,6 +2266,61 @@ def summarize_functional_anatomy_geometry_metrics(
     return pd.DataFrame(rows)
 
 
+def _fish_key(out: pd.DataFrame, fish_col: str) -> pd.Series:
+    """Fish identifier per row; "unknown" when the column is absent (no column is added)."""
+    if fish_col not in out.columns:
+        return pd.Series("unknown", index=out.index, dtype="string")
+    return out[fish_col].astype("string").fillna("unknown")
+
+
+def _geometry_dedup_eligible(out: pd.DataFrame, *, anat_col: str, match_col: str) -> tuple[pd.Series, pd.Series]:
+    """Return (eligible mask, integer anatomy label) for geometry-matched ROI rows."""
+    anat = out[anat_col] if anat_col in out.columns else pd.Series(pd.NA, index=out.index)
+    anat_key = pd.to_numeric(anat, errors="coerce").astype("Int64")
+    if match_col in out.columns:
+        matched = _as_bool_array(out[match_col])
+    else:
+        matched = anat_key.notna().to_numpy(dtype=bool)
+    eligible = pd.Series(matched, index=out.index) & anat_key.notna()
+    return eligible, anat_key
+
+
+def _rank_by_geometry_within_groups(
+    out: pd.DataFrame,
+    group_key: pd.Series,
+    *,
+    overlap_col: str,
+    dist_col: str,
+    plane_col: str,
+    func_col: str,
+) -> pd.DataFrame:
+    """Rank rows within each group by geometry only.
+
+    Order: largest overlap, then smallest centroid distance, then lowest plane,
+    then lowest func_label (deterministic tie-break). Response, BPI and identity
+    never enter the ranking. Returns ``rank`` (1 = retained) and ``group_size``
+    indexed like ``group_key``.
+    """
+    index = group_key.index
+    work = pd.DataFrame(index=index)
+    work["_group"] = group_key.astype(str)
+    for name, column, missing in (
+        ("_overlap_sort", overlap_col, -np.inf),
+        ("_dist_sort", dist_col, np.inf),
+        ("_plane_sort", plane_col, np.inf),
+        ("_func_sort", func_col, np.inf),
+    ):
+        values = pd.to_numeric(out.loc[index, column], errors="coerce") if column in out.columns else pd.Series(np.nan, index=index)
+        work[name] = values.fillna(missing)
+    work = work.sort_values(
+        ["_group", "_overlap_sort", "_dist_sort", "_plane_sort", "_func_sort"],
+        ascending=[True, False, True, True, True],
+    )
+    work["rank"] = work.groupby("_group", sort=False).cumcount() + 1
+    work["group_size"] = work.groupby("_group")["_group"].transform("size")
+    return work[["rank", "group_size"]]
+
+
 def annotate_session_anat_label_duplicates(
     master_df: pd.DataFrame,
     *,
@@ -2286,21 +2344,11 @@ def annotate_session_anat_label_duplicates(
         return out
 
     out = master_df.copy()
-    if fish_col not in out.columns:
-        out[fish_col] = pd.NA
     if session_col not in out.columns:
         out[session_col] = "unknown"
-    if anat_col not in out.columns:
-        out[anat_col] = pd.NA
-    if match_col in out.columns:
-        matched = _as_bool_array(out[match_col])
-    else:
-        matched = pd.to_numeric(out[anat_col], errors="coerce").notna().to_numpy(dtype=bool)
-
-    anat_key = pd.to_numeric(out[anat_col], errors="coerce").astype("Int64")
-    fish_key = out[fish_col].astype("string").fillna("unknown")
+    eligible, anat_key = _geometry_dedup_eligible(out, anat_col=anat_col, match_col=match_col)
+    fish_key = _fish_key(out, fish_col)
     session_key = out[session_col].astype("string").fillna("unknown")
-    eligible = pd.Series(matched, index=out.index) & anat_key.notna()
 
     out["dedup_group_key"] = pd.NA
     out.loc[eligible, "dedup_group_key"] = (
@@ -2319,30 +2367,109 @@ def annotate_session_anat_label_duplicates(
     if not bool(eligible.any()):
         return out
 
-    work = pd.DataFrame(index=out.index[eligible])
-    work["_group"] = out.loc[eligible, "dedup_group_key"].astype(str)
-    work["_overlap"] = pd.to_numeric(out.loc[eligible, overlap_col], errors="coerce") if overlap_col in out.columns else np.nan
-    work["_dist"] = pd.to_numeric(out.loc[eligible, dist_col], errors="coerce") if dist_col in out.columns else np.nan
-    work["_plane"] = pd.to_numeric(out.loc[eligible, plane_col], errors="coerce") if plane_col in out.columns else np.nan
-    work["_func"] = pd.to_numeric(out.loc[eligible, func_col], errors="coerce") if func_col in out.columns else np.nan
-    work["_overlap_sort"] = work["_overlap"].fillna(-np.inf)
-    work["_dist_sort"] = work["_dist"].fillna(np.inf)
-    work["_plane_sort"] = work["_plane"].fillna(np.inf)
-    work["_func_sort"] = work["_func"].fillna(np.inf)
-    work = work.sort_values(
-        ["_group", "_overlap_sort", "_dist_sort", "_plane_sort", "_func_sort"],
-        ascending=[True, False, True, True, True],
+    work = _rank_by_geometry_within_groups(
+        out,
+        out.loc[eligible, "dedup_group_key"],
+        overlap_col=overlap_col,
+        dist_col=dist_col,
+        plane_col=plane_col,
+        func_col=func_col,
     )
-    ranks = work.groupby("_group", sort=False).cumcount() + 1
-    counts = work.groupby("_group")["_group"].transform("size")
+    ranks = work["rank"]
     out.loc[work.index, "dedup_rank_within_session_anat"] = pd.Series(ranks.to_numpy(), index=work.index, dtype="Int64")
-    duplicate_member = counts.to_numpy() > 1
+    duplicate_member = work["group_size"].to_numpy() > 1
     out.loc[work.index, "is_multiplane_duplicate_roi"] = duplicate_member
     retained = ranks.to_numpy() == 1
     out.loc[work.index, "is_retained_after_multiplane_dedup"] = retained
     out.loc[work.index[duplicate_member & retained], "dedup_outcome"] = "retained best geometry"
     out.loc[work.index[duplicate_member & ~retained], "dedup_outcome"] = "duplicate anatomy label within session"
     return out
+
+
+# Columns appended to functional_roi_activity_identity.csv by assign-hcr-identity (decision 2026-11-25).
+GEOMETRY_FIRST_DEDUP_COLUMNS: tuple[str, ...] = (
+    "session_label",
+    "dedup_group_key",
+    "dedup_rank_within_session_anat",
+    "is_multiplane_duplicate_roi",
+    "is_retained_after_multiplane_dedup",
+    "dedup_outcome",
+    "anatomy_cell_dedup_rank",
+    "is_retained_one_per_anatomy_cell",
+    "anatomy_cell_dedup_outcome",
+)
+
+
+def annotate_one_roi_per_anatomy_cell(
+    master_df: pd.DataFrame,
+    *,
+    fish_col: str = "fish_id",
+    session_col: str = "session_label",
+    anat_col: str = "selected_anat_label",
+    match_col: str = "has_unique_anat_match",
+    overlap_col: str = "selected_overlap_px",
+    dist_col: str = "selected_dist_um",
+    plane_col: str = "plane_idx",
+    func_col: str = "func_label",
+) -> pd.DataFrame:
+    """Keep exactly one matched ROI per anatomy cell per fish, across planes and sessions.
+
+    ROI/anatomy assignment is one-to-one per plane, so one anatomy cell can be
+    matched in several functional planes and in both overlapping sessions. This
+    is the counting unit for identified-cell activity (geometry-first route,
+    decision 2026-11-25): the retained ROI is chosen with the same geometry-only
+    ranking as ``annotate_session_anat_label_duplicates``; response is never used.
+
+    Adds ``anatomy_cell_dedup_rank`` (1 = retained; NA when not eligible),
+    ``is_retained_one_per_anatomy_cell`` (False for unmatched ROIs, which are not
+    anatomy cells) and ``anatomy_cell_dedup_outcome``. Rows are never removed.
+    """
+    out = pd.DataFrame() if master_df is None else master_df.copy()
+    out["anatomy_cell_dedup_rank"] = pd.Series(pd.NA, index=out.index, dtype="Int64")
+    out["is_retained_one_per_anatomy_cell"] = False
+    out["anatomy_cell_dedup_outcome"] = "not eligible"
+    if out.empty:
+        return out
+    eligible, anat_key = _geometry_dedup_eligible(out, anat_col=anat_col, match_col=match_col)
+    if not bool(eligible.any()):
+        return out
+
+    fish_key = _fish_key(out, fish_col)
+    cell_key = fish_key[eligible].astype(str) + "|anat:" + anat_key[eligible].astype(str)
+    work = _rank_by_geometry_within_groups(
+        out, cell_key, overlap_col=overlap_col, dist_col=dist_col, plane_col=plane_col, func_col=func_col
+    )
+    work["cell_key"] = cell_key.loc[work.index]
+    sessions = out[session_col] if session_col in out.columns else pd.Series("unknown", index=out.index)
+    work["session"] = sessions.loc[work.index].astype("string").fillna("unknown")
+    retained = work["rank"] == 1
+    winner_session = work.loc[retained].set_index("cell_key")["session"]
+    same_session_as_winner = work["session"].to_numpy() == work["cell_key"].map(winner_session).to_numpy()
+    duplicate_member = work["group_size"] > 1
+
+    outcome = pd.Series("retained unique", index=work.index, dtype=object)
+    outcome[duplicate_member & retained] = "retained best geometry"
+    outcome[~retained & same_session_as_winner] = "duplicate anatomy cell within session"
+    outcome[~retained & ~same_session_as_winner] = "duplicate anatomy cell across sessions"
+    out.loc[work.index, "anatomy_cell_dedup_rank"] = pd.Series(work["rank"].to_numpy(), index=work.index, dtype="Int64")
+    out.loc[work.index, "is_retained_one_per_anatomy_cell"] = retained.to_numpy()
+    out.loc[work.index, "anatomy_cell_dedup_outcome"] = outcome
+    return out
+
+
+def annotate_geometry_first_roi_dedup(master_df: pd.DataFrame, plane_to_session: dict[int, str]) -> pd.DataFrame:
+    """Add ``session_label`` plus session-level and anatomy-cell-level duplicate flags.
+
+    ``plane_to_session`` maps acquisition ``plane_idx`` to its functional session
+    (``stimulus.plane_session_labels``); planes outside it get ``"unknown"``.
+    Only columns are added (``GEOMETRY_FIRST_DEDUP_COLUMNS``); existing values and
+    row count are unchanged.
+    """
+    out = master_df.copy()
+    plane = pd.to_numeric(out["plane_idx"], errors="coerce") if "plane_idx" in out.columns else pd.Series(np.nan, index=out.index)
+    out["session_label"] = plane.map(lambda value: plane_to_session.get(int(value), "unknown") if pd.notna(value) else "unknown")
+    out = annotate_session_anat_label_duplicates(out)
+    return annotate_one_roi_per_anatomy_cell(out)
 
 
 def _decorate_hcr_candidates(
@@ -3346,6 +3473,9 @@ __all__ = [
     "hcr_response_lookup_from_roi_master_df",
     "build_plane_centroid_matches",
     "annotate_session_anat_label_duplicates",
+    "annotate_one_roi_per_anatomy_cell",
+    "annotate_geometry_first_roi_dedup",
+    "GEOMETRY_FIRST_DEDUP_COLUMNS",
     "compute_centroids",
     "compute_label_overlap",
     "gene_from_mask",

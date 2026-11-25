@@ -4751,6 +4751,20 @@ def test_target_scaffold_commands_are_not_runnable_yet() -> None:
         assert "invalid choice" in result.stderr
 
 
+def _assert_pass_except_pre_dedup_identity_byte_parity(manifest) -> None:
+    """Controls predate the geometry-first dedup columns (decision 2026-11-25).
+
+    The ROI identity master then differs from its control only in bytes (appended
+    columns); every other check must pass.
+    """
+    not_passed = [(check.label, check.status) for check in manifest.checks if check.status != "pass"]
+    assert manifest.status == "warn"
+    assert len(not_passed) == 1 and not_passed[0] in {
+        ("comparison CSV byte parity: staged ROI identity master", "warn"),
+        ("comparison CSV byte parity: staged canonical export: functional_roi_activity_identity.csv", "warn"),
+    }, not_passed
+
+
 def test_assign_hcr_identity_writer_stages_baseline_identity_and_hcr_outputs(tmp_path: Path) -> None:
     fish_dir = _make_minimal_fish(tmp_path)
     output_root = tmp_path / "staged-output-root"
@@ -4766,7 +4780,7 @@ def test_assign_hcr_identity_writer_stages_baseline_identity_and_hcr_outputs(tmp
     )
     assign_dir = output_root / "assign-hcr-identity" / "registration"
     registration_dir = fish_dir / "03_analysis" / "functional" / "registration"
-    assert manifest.status == "pass"
+    _assert_pass_except_pre_dedup_identity_byte_parity(manifest)
     assert manifest.dry_run is False
     assert len(tuple(assign_dir.glob("*.csv"))) == 7
     for filename in (
@@ -4821,6 +4835,38 @@ def test_assign_hcr_identity_writer_stages_baseline_identity_and_hcr_outputs(tmp
         "functional_roi_activity_identity.csv and anatomy_identity_lookup.csv are recomputed"
     )
     assert not (fish_dir / "03_analysis" / "functional" / "pipeline_outputs").exists()
+
+
+def test_assign_hcr_identity_writer_appends_geometry_first_dedup_columns(tmp_path: Path) -> None:
+    import pandas as pd
+
+    from codeants_2pf_hcr.matching import GEOMETRY_FIRST_DEDUP_COLUMNS
+    from codeants_2pf_hcr.pipeline import CSV_COMPARISON_COLUMNS
+
+    fish_dir = _make_minimal_fish(tmp_path)
+    output_root = tmp_path / "staged-output-root"
+    _write_staged_identity_geometry_dependencies(output_root, fish_dir.name)
+    _write_assign_hcr_replay_inputs_and_controls(fish_dir, output_root)
+    preproc = fish_dir / "02_reg" / "00_preprocessing" / "2p_functional" / "01_individualPlanes"
+    preproc.mkdir(parents=True, exist_ok=True)
+    (preproc / f"{fish_dir.name}_preprocessing_metadata.json").write_text(
+        json.dumps({"sessions": [{"session_label": "r1", "session_number": 1, "output_planes": [0]}]})
+    )
+    run_single_fish_assign_hcr_identity_stage(
+        SingleFishPipelineConfig(fish_id=fish_dir.name, local_root=tmp_path, pipeline_root=output_root, strict=True)
+    )
+
+    staged = pd.read_csv(output_root / "assign-hcr-identity" / "registration" / "functional_roi_activity_identity.csv")
+    control = pd.read_csv(fish_dir / "03_analysis" / "functional" / "registration" / "functional_roi_activity_identity.csv")
+    assert CSV_COMPARISON_COLUMNS["functional_roi_activity_identity.csv"]["appended"] == GEOMETRY_FIRST_DEDUP_COLUMNS
+    assert list(staged.columns) == list(control.columns) + list(GEOMETRY_FIRST_DEDUP_COLUMNS)
+    assert len(staged) == len(control)
+    row = staged.iloc[0]
+    assert (row["plane_idx"], row["func_label"], row["selected_anat_label"]) == (0, 1, 7)
+    assert row["session_label"] == "r1"
+    assert row["dedup_outcome"] == "retained unique"
+    assert bool(row["is_retained_one_per_anatomy_cell"]) is True
+    assert row["anatomy_cell_dedup_outcome"] == "retained unique"
 
 
 def test_assign_hcr_identity_writer_recomputes_when_legacy_hcr_controls_are_absent(tmp_path: Path) -> None:
@@ -4986,7 +5032,7 @@ def test_export_canonical_tables_writer_uses_staged_assign_root_by_default(tmp_p
     assign_manifest = run_single_fish_assign_hcr_identity_stage(
         SingleFishPipelineConfig(fish_id=fish_dir.name, local_root=tmp_path, pipeline_root=output_root, strict=True)
     )
-    assert assign_manifest.status == "pass"
+    _assert_pass_except_pre_dedup_identity_byte_parity(assign_manifest)
     score_root = output_root / "score-activity-bpi" / "registration"
     registration_dir = fish_dir / "03_analysis" / "functional" / "registration"
     for filename in (
@@ -5006,7 +5052,7 @@ def test_export_canonical_tables_writer_uses_staged_assign_root_by_default(tmp_p
     )
 
     canonical_dir = output_root / "export-canonical-tables" / "registration"
-    assert manifest.status == "pass"
+    _assert_pass_except_pre_dedup_identity_byte_parity(manifest)
     assert (canonical_dir / "hcr_activity_status.csv").read_bytes() == (
         output_root / "assign-hcr-identity" / "registration" / "hcr_activity_status.csv"
     ).read_bytes()

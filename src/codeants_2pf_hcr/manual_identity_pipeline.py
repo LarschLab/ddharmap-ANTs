@@ -482,10 +482,11 @@ def run_identity_gate(dataset, frozen_path, local_root, *, pipeline_root=None, c
     """Write the two ROI-centric identity tables and stop at the continuation gate."""
     import tifffile
     from .hcr_warp import _filter_hcr_labels_for_direct_warp, _warp_zyx_labels_with_ants, _write_warped_label_tiff, build_hcr_label_metrics
-    from .matching import (FunctionalRoiIdentityConfig, attach_identity_to_functional_roi_geometry_df,
-                           build_anat_identity_lookup_df, build_hcr_anatomy_match_tables, gene_from_mask,
-                           infer_anatomy_label_volume_z_order)
+    from .matching import (FunctionalRoiIdentityConfig, annotate_geometry_first_roi_dedup,
+                           attach_identity_to_functional_roi_geometry_df, build_anat_identity_lookup_df,
+                           build_hcr_anatomy_match_tables, gene_from_mask, infer_anatomy_label_volume_z_order)
     from .spatial import imread_any
+    from .stimulus import plane_session_labels
     from .pipeline import (PIPELINE_MANIFEST_VERSION, StageCheckRecord, StageManifest, _anatomy_zyx_spacing_from_voxel_cache,
                            _hcr_match_results_from_staged_final_pairs, describe_manifest_path, stage_manifest_path,
                            stage_manifest_to_json)
@@ -576,6 +577,7 @@ def run_identity_gate(dataset, frozen_path, local_root, *, pipeline_root=None, c
     score = pd.read_csv(score_path)
     roi = attach_identity_to_functional_roi_geometry_df(pd.read_csv(geometry_path), lookup, passthrough_df=score,
                                                         identity_none=FunctionalRoiIdentityConfig().identity_none)
+    roi = annotate_geometry_first_roi_dedup(roi, plane_session_labels(paths.fish_dir, fish, roi['plane_idx'].unique()))
     lookup.to_csv(registration / 'anatomy_identity_lookup.csv', index=False)
     roi.to_csv(registration / 'functional_roi_activity_identity.csv', index=False)
     checks = _roi_table_checks(roi, score)
@@ -617,8 +619,10 @@ def run_identity_gate(dataset, frozen_path, local_root, *, pipeline_root=None, c
 def _roi_table_checks(roi, score):
     from .pipeline import StageCheckRecord
     keys = ['plane_idx', 'func_label']
+    from .matching import GEOMETRY_FIRST_DEDUP_COLUMNS
     identity = {'identity_label', 'has_identity_assigned', 'identity_display_label', 'identity_gene_count', 'identity_genes'}
-    same_columns = list(roi.columns) == list(score.columns)
+    # Geometry-first dedup columns are appended by the identity writer (decision 2026-11-25).
+    same_columns = list(roi.columns) == list(score.columns) + [c for c in GEOMETRY_FIRST_DEDUP_COLUMNS if c not in score.columns]
     same_keys = roi[keys].apply(tuple, axis=1).tolist() == score[keys].apply(tuple, axis=1).tolist()
     common = [c for c in score.columns if c not in identity and c in roi.columns]
     unchanged = roi[common].fillna('<NA>').astype(str).equals(score[common].fillna('<NA>').astype(str))
@@ -627,7 +631,7 @@ def _roi_table_checks(roi, score):
     unique = bool(roi.get('has_unique_anat_match', pd.Series(True, index=roi.index)).astype(bool)[label.ne('')].all())
     def check(name, ok, detail):
         return StageCheckRecord(label=name, status='pass' if ok else 'fail', detail=detail, expected='True', observed=str(bool(ok)))
-    return (check('ROI master schema equals score-activity-bpi master', same_columns, 'Column set and order are the score master contract.'),
+    return (check('ROI master schema equals score-activity-bpi master', same_columns, 'Column set and order are the score master contract plus appended geometry-first dedup columns.'),
             check('ROI keys and order unchanged', same_keys, 'One row per functional ROI in score-master order.'),
             check('non-identity ROI fields unchanged', unchanged, 'Geometry and response fields pass through untouched.'),
             check('identity flag consistency', consistent, 'has_identity_assigned == (identity_label != "").'),

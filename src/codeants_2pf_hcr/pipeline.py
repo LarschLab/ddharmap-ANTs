@@ -308,6 +308,21 @@ COMPOSITE_50L_RENDER_INPUT_FILES: tuple[str, ...] = (
 CSV_COMPARISON_COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
     "functional_roi_activity_identity.csv": {
         "key": ("plane_idx", "func_label"),
+        # Geometry-first dedup columns appended by assign-hcr-identity (decision
+        # 2026-11-25); controls written before then lack them. Must equal
+        # matching.GEOMETRY_FIRST_DEDUP_COLUMNS (kept literal so pipeline does not
+        # import matching at module load).
+        "appended": (
+            "session_label",
+            "dedup_group_key",
+            "dedup_rank_within_session_anat",
+            "is_multiplane_duplicate_roi",
+            "is_retained_after_multiplane_dedup",
+            "dedup_outcome",
+            "anatomy_cell_dedup_rank",
+            "is_retained_one_per_anatomy_cell",
+            "anatomy_cell_dedup_outcome",
+        ),
         "exact": (
             "selected_anat_label",
             "has_unique_anat_match",
@@ -491,6 +506,8 @@ class StageOutputSpec:
     key_columns: tuple[str, ...] = ()
     exact_columns: tuple[str, ...] = ()
     numeric_columns: tuple[str, ...] = ()
+    # Columns a newer writer appends; ignored in the header check only when the control lacks them.
+    appended_columns: tuple[str, ...] = ()
     numeric_atol: float = 1e-5
     exact_warn_max_fraction: float = 0.0
     visual_thumbnail_size: int = 64
@@ -1150,6 +1167,7 @@ def _csv_comparison_kwargs(filename: str) -> dict[str, Any]:
         "key_columns": columns.get("key", ()),
         "exact_columns": columns.get("exact", ()),
         "numeric_columns": columns.get("numeric", ()),
+        "appended_columns": columns.get("appended", ()),
     }
 
 
@@ -2744,6 +2762,9 @@ def _build_staged_comparison_checks(paths: PipelinePaths, stage_name: str) -> tu
             control_rows = _csv_rows(control_path)
             staged_header = staged_rows[0] if staged_rows else ()
             control_header = control_rows[0] if control_rows else ()
+            staged_header = tuple(
+                column for column in staged_header if column in control_header or column not in spec.appended_columns
+            )
             staged_count = max(len(staged_rows or ()) - 1, 0)
             control_count = max(len(control_rows or ()) - 1, 0)
             shape_match = staged_header == control_header and staged_count == control_count
@@ -3946,6 +3967,7 @@ def run_single_fish_assign_hcr_identity_stage(
         from .matching import (
             FunctionalRoiIdentityConfig,
             HcrActivityExportConfig,
+            annotate_geometry_first_roi_dedup,
             attach_identity_to_functional_roi_geometry_df,
             build_anat_identity_lookup_df,
             build_hcr_activity_tables,
@@ -3955,6 +3977,7 @@ def run_single_fish_assign_hcr_identity_stage(
         )
         from .context import resolve_func_polarity
         from .spatial import apply_func_orientation, imread_any
+        from .stimulus import plane_session_labels
         from .suite2p import Suite2pStageConfig, load_suite2p_stage
 
         output_by_name = {Path(spec.path).name: Path(spec.path) for spec in output_specs}
@@ -3992,6 +4015,10 @@ def run_single_fish_assign_hcr_identity_stage(
             lookup_df,
             passthrough_df=pd.read_csv(response_activity_path),
             identity_none=FunctionalRoiIdentityConfig().identity_none,
+        )
+        roi_identity_df = annotate_geometry_first_roi_dedup(
+            roi_identity_df,
+            plane_session_labels(paths.fish_dir, config.fish_id, roi_identity_df["plane_idx"].unique()),
         )
         roi_identity_path = output_by_name["functional_roi_activity_identity.csv"]
         roi_identity_path.parent.mkdir(parents=True, exist_ok=True)

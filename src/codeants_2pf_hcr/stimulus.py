@@ -8,7 +8,7 @@ import json
 import warnings
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
@@ -571,6 +571,21 @@ def discover_functional_sessions(fish_dir: str | Path, fish_id: str) -> list[dic
         if out:
             return out
     return []
+
+
+def plane_session_labels(fish_dir: str | Path, fish_id: str, plane_values: Iterable[int]) -> dict[int, str]:
+    """Map acquisition ``plane_idx`` to functional session label from preprocessing metadata.
+
+    Without session metadata, every listed plane maps to ``"single_context"``.
+    """
+    plane_to_session: dict[int, str] = {}
+    for session in discover_functional_sessions(fish_dir, fish_id):
+        session_label = str(session.get("session_label") or "unknown")
+        for plane in session.get("output_planes", []) or []:
+            plane_to_session[int(plane)] = session_label
+    if not plane_to_session:
+        plane_to_session = {int(plane): "single_context" for plane in plane_values}
+    return plane_to_session
 
 
 def load_events_df(csv_path: str | Path) -> pd.DataFrame:
@@ -1290,6 +1305,7 @@ __all__ = [
     "combine_segments",
     "compute_zscore_stats",
     "discover_functional_sessions",
+    "plane_session_labels",
     "effective_motion_window",
     "find_experiment_log",
     "find_metadata_csv",

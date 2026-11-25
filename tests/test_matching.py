@@ -11,6 +11,9 @@ import tifffile
 
 from codeants_2pf_hcr.matching import (
     FunctionalAnatomyDebugConfig,
+    annotate_geometry_first_roi_dedup,
+    annotate_one_roi_per_anatomy_cell,
+    annotate_session_anat_label_duplicates,
     build_hcr_anatomy_match_tables,
     build_hcr_mask_fate_df,
     build_functional_anatomy_debug_stage,
@@ -385,3 +388,129 @@ def test_build_hcr_mask_fate_df_classifies_far_iou_and_good_rows() -> None:
     assert bool(row_good["within_gate"]) is True
     assert str(row_good["quality"]) == "good"
     assert int(row_good["twoP_label"]) == 33
+
+
+def _dedup_row(session, plane, func, anat, overlap, dist, matched=True, **extra):
+    return {
+        "fish_id": "fishA",
+        "session_label": session,
+        "plane_idx": plane,
+        "func_label": func,
+        "selected_anat_label": anat,
+        "has_unique_anat_match": matched,
+        "selected_overlap_px": overlap,
+        "selected_dist_um": dist,
+        **extra,
+    }
+
+
+def _cell_outcomes(out: pd.DataFrame) -> list[tuple]:
+    return list(
+        zip(
+            out["plane_idx"],
+            out["func_label"],
+            out["is_retained_one_per_anatomy_cell"].astype(bool),
+            out["anatomy_cell_dedup_outcome"],
+        )
+    )
+
+
+def test_one_roi_per_anatomy_cell_keeps_largest_overlap_across_planes_in_one_session() -> None:
+    df = pd.DataFrame([_dedup_row("r1", 0, 1, 10, 4, 1.0), _dedup_row("r1", 1, 2, 10, 9, 3.0)])
+    out = annotate_one_roi_per_anatomy_cell(df)
+    assert _cell_outcomes(out) == [
+        (0, 1, False, "duplicate anatomy cell within session"),
+        (1, 2, True, "retained best geometry"),
+    ]
+    assert out["anatomy_cell_dedup_rank"].tolist() == [2, 1]
+
+
+def test_one_roi_per_anatomy_cell_removes_second_session_match_of_same_cell() -> None:
+    df = pd.DataFrame(
+        [
+            _dedup_row("r1", 2, 1, 20, 5, 1.0),
+            _dedup_row("r2", 6, 1, 20, 7, 2.0),
+            _dedup_row("r1", 3, 4, 30, 1, 4.0),
+        ]
+    )
+    out = annotate_one_roi_per_anatomy_cell(df)
+    assert _cell_outcomes(out) == [
+        (2, 1, False, "duplicate anatomy cell across sessions"),
+        (6, 1, True, "retained best geometry"),
+        (3, 4, True, "retained unique"),
+    ]
+    # Session-level dedup keeps both (one per session); the cell level keeps one.
+    session = annotate_session_anat_label_duplicates(df)
+    assert session["is_retained_after_multiplane_dedup"].astype(bool).tolist() == [True, True, True]
+
+
+def test_one_roi_per_anatomy_cell_breaks_overlap_ties_by_distance_then_plane() -> None:
+    df = pd.DataFrame(
+        [
+            _dedup_row("r1", 0, 1, 40, 6, 2.0),
+            _dedup_row("r1", 1, 1, 40, 6, 0.5),
+            _dedup_row("r2", 5, 1, 50, 6, 1.0),
+            _dedup_row("r1", 4, 1, 50, 6, 1.0),
+        ]
+    )
+    out = annotate_one_roi_per_anatomy_cell(df)
+    retained = out.loc[out["is_retained_one_per_anatomy_cell"].astype(bool), ["plane_idx", "func_label"]]
+    assert retained.apply(tuple, axis=1).tolist() == [(1, 1), (4, 1)]
+
+
+def test_one_roi_per_anatomy_cell_leaves_unmatched_rows_untouched_and_not_retained() -> None:
+    df = pd.DataFrame(
+        [
+            _dedup_row("r1", 0, 1, 10, 4, 1.0),
+            _dedup_row("r1", 0, 2, np.nan, np.nan, np.nan, matched=False),
+            # A nearest label without a unique match is not an anatomy-cell match.
+            _dedup_row("r1", 1, 3, 10, 50, 0.1, matched=False),
+        ]
+    )
+    out = annotate_one_roi_per_anatomy_cell(df)
+    assert len(out) == len(df)
+    pd.testing.assert_frame_equal(out[df.columns], df)
+    assert _cell_outcomes(out) == [
+        (0, 1, True, "retained unique"),
+        (0, 2, False, "not eligible"),
+        (1, 3, False, "not eligible"),
+    ]
+    assert out["anatomy_cell_dedup_rank"].isna().tolist() == [False, True, True]
+
+
+def test_one_roi_per_anatomy_cell_ignores_response_and_identity_columns() -> None:
+    base = [
+        _dedup_row("r1", 0, 1, 10, 4, 1.0),
+        _dedup_row("r1", 1, 2, 10, 9, 3.0),
+        _dedup_row("r2", 6, 3, 10, 2, 0.2),
+    ]
+    responsive_loser = pd.DataFrame(
+        [
+            {**row, "response_is_active": active, "response_class": cls, "bpi": bpi, "identity_label": "sst1.1"}
+            for row, active, cls, bpi in zip(base, (True, False, True), ("responsive", "low activity", "responsive"), (0.9, np.nan, -0.8))
+        ]
+    )
+    responsive_winner = responsive_loser.assign(
+        response_is_active=[False, True, False], response_class=["low activity", "responsive", "low activity"], bpi=[np.nan, 0.5, np.nan]
+    )
+    added = ["anatomy_cell_dedup_rank", "is_retained_one_per_anatomy_cell", "anatomy_cell_dedup_outcome"]
+    pd.testing.assert_frame_equal(
+        annotate_one_roi_per_anatomy_cell(responsive_loser)[added],
+        annotate_one_roi_per_anatomy_cell(responsive_winner)[added],
+    )
+    assert annotate_one_roi_per_anatomy_cell(responsive_loser)["is_retained_one_per_anatomy_cell"].tolist() == [False, True, False]
+
+
+def test_geometry_first_roi_dedup_derives_sessions_from_planes_and_only_adds_columns() -> None:
+    df = pd.DataFrame(
+        [
+            {"fish_id": "fishA", "plane_idx": 0, "func_label": 1, "selected_anat_label": 10, "has_unique_anat_match": True, "selected_overlap_px": 3, "selected_dist_um": 1.0},
+            {"fish_id": "fishA", "plane_idx": 5, "func_label": 1, "selected_anat_label": 10, "has_unique_anat_match": True, "selected_overlap_px": 8, "selected_dist_um": 1.0},
+            {"fish_id": "fishA", "plane_idx": 9, "func_label": 1, "selected_anat_label": 11, "has_unique_anat_match": True, "selected_overlap_px": 8, "selected_dist_um": 1.0},
+        ]
+    )
+    out = annotate_geometry_first_roi_dedup(df, {0: "r1", 5: "r2"})
+    pd.testing.assert_frame_equal(out[df.columns], df)
+    assert out["session_label"].tolist() == ["r1", "r2", "unknown"]
+    assert out["is_retained_after_multiplane_dedup"].astype(bool).tolist() == [True, True, True]
+    assert out["is_retained_one_per_anatomy_cell"].astype(bool).tolist() == [False, True, True]

@@ -15,7 +15,9 @@
       "population": "All segmented functional ROIs, including suite2p_is_cell false rows retained as response unavailable.",
       "filters": [
         "No population filter at the master-table level.",
-        "Geometry is fixed before identity or activity is attached."
+        "Geometry is fixed before identity or activity is attached.",
+        "Geometry-first dedup columns (decision 2026-11-25, wikiLogbook decisions/2026-11-25_geometry-first-hcr-identity-matching.md) flag rows and never remove them: session_label, dedup_group_key, dedup_rank_within_session_anat, is_multiplane_duplicate_roi, is_retained_after_multiplane_dedup, dedup_outcome (one ROI per fish/session/anatomy label) and anatomy_cell_dedup_rank, is_retained_one_per_anatomy_cell, anatomy_cell_dedup_outcome (one ROI per fish/anatomy label across planes and sessions). Ranking is geometry only: largest selected_overlap_px, smallest selected_dist_um, lowest plane_idx, lowest func_label. Unmatched ROIs are not eligible.",
+        "Identified-cell activity counts use has_identity_assigned & is_retained_one_per_anatomy_cell (one ROI per anatomy cell)."
       ],
       "denominator": "One row per fish_id, plane_idx, and func_label key.",
       "units": {
@@ -166,7 +168,9 @@
         "Do not replace this whole-population authority with HCR-centric exports.",
         "Do not infer suppression valence from legacy rectified BPI or discard the signed condition AUC columns.",
         "Do not infer tuning from suppression, or use suppression confidence as a response gate.",
-        "Do not use pooled_ comparison fields to redefine per-stimulus authoritative calls."
+        "Do not use pooled_ comparison fields to redefine per-stimulus authoritative calls.",
+        "Do not use response, BPI, or identity to choose which ROI represents an anatomy cell; the dedup ranking is geometry only.",
+        "Do not substitute the response-preferring HCR-centric selection (hcr_activity_status.csv, conf_to_func_pairs.csv) for identified-cell activity inference."
       ],
       "validation_tests": [
         "tests/test_pipeline.py::test_attach_identity_to_functional_roi_geometry_uses_staged_lookup_over_source_identity",
@@ -174,7 +178,11 @@
         "tests/test_activity.py::test_per_stimulus_authoritative_calls_and_activation_only_tuning",
         "tests/test_activity.py::test_per_stimulus_null_uses_four_stimulus_two_tail_family",
         "tests/test_response_trace_inspector.py::test_per_stimulus_guard_labels_and_view_geometry",
-        "tests/test_scientific_artifact_contracts.py::test_per_stimulus_runtime_contract_preserves_signed_comparisons"
+        "tests/test_scientific_artifact_contracts.py::test_per_stimulus_runtime_contract_preserves_signed_comparisons",
+        "tests/test_matching.py::test_one_roi_per_anatomy_cell_removes_second_session_match_of_same_cell",
+        "tests/test_matching.py::test_one_roi_per_anatomy_cell_breaks_overlap_ties_by_distance_then_plane",
+        "tests/test_matching.py::test_one_roi_per_anatomy_cell_ignores_response_and_identity_columns",
+        "tests/test_pipeline.py::test_assign_hcr_identity_writer_appends_geometry_first_dedup_columns"
       ]
     },
     {
@@ -210,7 +218,8 @@
       },
       "forbidden_reinterpretations": [
         "Do not use this table for whole-population identity fractions.",
-        "Do not use response evidence to select HCR-to-anatomy geometry."
+        "Do not use response evidence to select HCR-to-anatomy geometry.",
+        "Since decision 2026-11-25 this response-preferring selection is non-primary: do not use its selected ROI to infer identified-cell activity; use functional_roi_activity_identity.csv has_identity_assigned & is_retained_one_per_anatomy_cell."
       ],
       "validation_tests": [
         "tests/test_pipeline.py::test_finalize_hcr_activity_export_tables_adds_response_selection_contract_columns"

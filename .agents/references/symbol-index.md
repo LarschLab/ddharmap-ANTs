@@ -327,6 +327,8 @@ Generated manually for the current extracted package surface.
 - `build_hcr_anatomy_match_tables`: Recompute HCR/anatomy match, final-pair, review, and QC summary tables from warped HCR labels and anatomy labels using notebook-compatible overlap, distance, deduplication, pair-type, and quality rules. Requires `anatomy_label_z_order` (`direct`/`reverse`); reversed anatomy labels are flipped into the HCR (anatomy NRRD) grid before centroids and overlaps.
 - `build_functional_roi_master_df`: Build the authoritative ROI-centric functional-to-anatomy master table for `[50i]`.
 - `annotate_session_anat_label_duplicates`: Mark same-anatomy-label functional ROI duplicates within each fish/session while retaining all ROI rows and ranking by geometry.
+- `annotate_one_roi_per_anatomy_cell`: Flag exactly one matched ROI per anatomy cell per fish across planes and sessions (`is_retained_one_per_anatomy_cell`), using the same geometry-only ranking; unmatched rows are not eligible.
+- `annotate_geometry_first_roi_dedup`: Add `session_label` from a plane→session map plus the session-level and cell-level dedup columns (`GEOMETRY_FIRST_DEDUP_COLUMNS`); used by `assign-hcr-identity`, the manual-identity gate, and multiFish.
 - `build_hcr_activity_tables`: Build HCR-centric functional candidate/status tables for `[50]`.
 - `finalize_hcr_activity_export_tables`: Apply response-aware `[50]` export semantics to HCR status/candidate tables, retaining accepted labels without functional candidates in the raw export and producing finalized status/raw/trace/candidate tables.
 - `MatchingConfig`: Typed matching-stage knob container.
@@ -336,6 +338,7 @@ Generated manually for the current extracted package surface.
 - `StimulusConfig`: Typed stimulus parsing configuration.
 - `normalize_session_label`: Normalize imaging-session identifiers such as `2`/`r2` for stimulus metadata lookup.
 - `discover_functional_sessions`: Read preprocessing metadata to map output functional planes to imaging sessions.
+- `plane_session_labels`: Map acquisition `plane_idx` to its functional `session_label` (`single_context` without session metadata); shared by `assign-hcr-identity` and multiFish dedup.
 - `find_experiment_log`: Discover the fish experiment log CSV, optionally constrained to an imaging session; an untokened log that is another round's `_rN_metadata` companion is not used for this round (L765_f06).
 - `find_metadata_csv`: Discover the fish metadata CSV, optionally constrained to an imaging session.
 - `load_events_df`: Normalize event/time columns from the experiment log.
