@@ -200,6 +200,8 @@ def test_curated_marker_traces_preserve_every_trace_and_add_label_denominator_ri
             np.testing.assert_array_equal(a.get_ydata(), b.get_ydata())
             np.testing.assert_array_equal(a.get_xdata(), b.get_xdata())
     assert any('n=5' in t.get_text() for t in curated.axes[-1].texts)
+    # Geometry-first since 2026-11-25: the title must not call the traces HCR-centric.
+    assert 'one ROI per identified cell' in curated._suptitle.get_text() and 'HCR-centric' not in curated._suptitle.get_text()
     legends = {legend.get_title().get_text(): legend for legend in curated.legends}
     assert 'Inner ring: location' in legends
     outer = legends['Outer ring: functional status']

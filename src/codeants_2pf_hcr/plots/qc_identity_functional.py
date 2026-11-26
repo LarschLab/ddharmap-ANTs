@@ -244,7 +244,7 @@ def render_marker_stimulus_traces(
     bundle: Mapping[str, Any], *, gene_order: Sequence[str] | None = None,
     xlim: tuple[float, float] = (-5.0, 35.0),
 ) -> tuple[plt.Figure, pd.DataFrame]:
-    """Render HCR-centric individual-cell traces and per-marker means."""
+    """Render individual identified-cell traces (geometry-first ROI per cell) and per-marker means."""
     rows = build_marker_trace_rows(bundle)
     available = list(dict.fromkeys(rows["gene"].astype(str)))
     genes = [g for g in (gene_order or _GENE_COLORS) if g in available]
@@ -280,7 +280,7 @@ def render_marker_stimulus_traces(
                 ax.set_ylabel(f"{gene} (n={n_cells})\nz-scored dF/F", color=_GENE_COLORS.get(gene, "#333333"), fontweight="bold")
             if row_index == len(genes) - 1:
                 ax.set_xlabel("Time from stimulus appearance (s)")
-    fig.suptitle(f"{bundle['fish_id']}: HCR-centric marker-stratified stimulus traces", fontsize=15, fontweight="bold", y=0.975)
+    fig.suptitle(f"{bundle['fish_id']}: marker-stratified stimulus traces (one ROI per identified cell)", fontsize=15, fontweight="bold", y=0.975)
     fig.text(0.5, 0.915, "Thin lines are selected responsive identity-linked cells; thick lines are marker means", ha="center", fontsize=9.5)
     fig.legend(handles=[
         Line2D([0], [0], color=left_color, linewidth=2, label="left-side member"),
@@ -416,7 +416,7 @@ def render_status_coverage(
     ax.set_yticks(y, genes)
     ax.invert_yaxis()
     ax.set_xlabel("HCR anatomy labels")
-    ax.set_title("A. HCR-centric functional status by marker", fontweight="bold")
+    ax.set_title("A. HCR-label functional status by marker", fontweight="bold")
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=3, frameon=False, fontsize=8)
     ax = axes[1]
@@ -464,7 +464,7 @@ def render_identity_function_anatomy_map(
     bundle: Mapping[str, Any], *, accepted_midline_context: Mapping[str, Any],
     anatomy_zyx: np.ndarray, plane_z: Mapping[int, int],
 ) -> tuple[plt.Figure, pd.DataFrame]:
-    """Render HCR-centric responsive exact-combination ROIs on anatomy planes."""
+    """Render responsive identified ROIs (geometry-first, exact marker combination) on anatomy planes."""
     rows = build_identity_function_anatomy_rows(bundle)
     planes = sorted(int(value) for value in plane_z)
     ncols, nrows = min(5, len(planes)), int(np.ceil(len(planes) / min(5, len(planes))))
@@ -501,7 +501,7 @@ def render_identity_function_anatomy_map(
     handles = [Line2D([0], [0], marker="o", linestyle="", markerfacecolor=_combo_color(v), markeredgecolor="white", label=v) for v in labels]
     handles += [Line2D([0], [0], marker=m, linestyle="", color="#777777", label=k) for k, m in _RESPONSE_MARKERS.items()]
     fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.025), ncol=min(8, len(handles)), frameon=False, fontsize=8)
-    fig.suptitle(f"{bundle['fish_id']}: HCR-centric identified responsive ROIs on the accepted anatomy midline", fontsize=14, fontweight="bold")
+    fig.suptitle(f"{bundle['fish_id']}: identified responsive ROIs (one per cell) on the accepted anatomy midline", fontsize=14, fontweight="bold")
     return fig, rows
 
 
