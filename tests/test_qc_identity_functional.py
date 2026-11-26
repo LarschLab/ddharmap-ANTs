@@ -34,36 +34,41 @@ STIMULI = [
 
 def _write_bundle(tmp_path: Path) -> dict:
     master = pd.DataFrame([
-        {"fish_id": FISH, "plane_idx": 0, "func_label": 1, "identity_label": "pth2",
+        # Geometry-first identity (decision 2026-11-25): ROI 1 is the retained ROI of co-labelled
+        # cell 10; ROI 2 is a responsive second view of pth2 cell 11 (not retained), whose retained
+        # ROI 3 is low activity. The HCR-centric selection would have preferred responsive ROI 2.
+        {"fish_id": FISH, "plane_idx": 0, "func_label": 1, "identity_label": "pth2/sst1.2",
+         "anat_label": 10, "has_identity_assigned": True, "is_retained_one_per_anatomy_cell": True,
          "response_is_active": True, "response_class": "bout-responsive",
          "bpi_category": "bout-responsive",
          "centroid_x_anat": np.nan, "centroid_y_anat": np.nan,
          "centroid_x_func_anat": 2.0, "centroid_y_func_anat": 3.0},
-        {"fish_id": FISH, "plane_idx": 0, "func_label": 2, "identity_label": np.nan,
+        {"fish_id": FISH, "plane_idx": 0, "func_label": 2, "identity_label": "pth2",
+         "anat_label": 11, "has_identity_assigned": True, "is_retained_one_per_anatomy_cell": False,
          "response_is_active": True, "response_class": "continuous-responsive",
          "bpi_category": "continuous-responsive",
          "centroid_x_anat": 7.0, "centroid_y_anat": 4.0,
          "centroid_x_func_anat": 7.0, "centroid_y_func_anat": 4.0},
-        {"fish_id": FISH, "plane_idx": 0, "func_label": 3, "identity_label": np.nan,
-         "response_is_active": True, "response_class": "low activity",
+        {"fish_id": FISH, "plane_idx": 0, "func_label": 3, "identity_label": "pth2",
+         "anat_label": 11, "has_identity_assigned": True, "is_retained_one_per_anatomy_cell": True,
+         "response_is_active": False, "response_class": "low activity",
          "bpi_category": "low activity",
          "centroid_x_anat": 5.0, "centroid_y_anat": 6.0,
          "centroid_x_func_anat": 5.0, "centroid_y_func_anat": 6.0},
     ])
     status = pd.DataFrame([
-        {"fish_id": FISH, "gene": "pth2", "anat_label": i + 1, "functional_status": value}
-        for i, value in enumerate([
-            "in-plane responsive ROI", "in-plane low-activity ROI",
+        {"fish_id": FISH, "gene": "pth2", "anat_label": anat_label, "functional_status": value,
+         "conf_mask": "pth2.tif", "conf_label": anat_label, "conf_labels": f"[{anat_label}]", "dist_conf_anat_um": 0.5}
+        for anat_label, value in zip((10, 11, 3, 4, 5), (
+            "in-plane responsive ROI", "in-plane responsive ROI",
             "in-plane response unavailable", "in-plane no functional ROI candidate",
             "out-of-plane anatomy label",
-        ])
+        ))
     ])
-    pairs = pd.DataFrame([
-        {"fish_id": FISH, "gene": gene, "plane": 0, "func_label": 1,
-         "response_is_active": True, "response_class": "bout-responsive",
-         "is_selected_for_analysis": True}
-        for gene in ("pth2", "sst1.2")
-    ])
+    status = pd.concat([status, pd.DataFrame([
+        {"fish_id": FISH, "gene": "sst1.2", "anat_label": 10, "functional_status": "in-plane responsive ROI",
+         "conf_mask": "sst.tif", "conf_label": 20, "conf_labels": "[20]", "dist_conf_anat_um": 0.5},
+    ])], ignore_index=True)
     summary_rows = []
     traces = []
     for func_label in (1, 2, 3):
@@ -81,7 +86,7 @@ def _write_bundle(tmp_path: Path) -> dict:
     presented.to_csv(paths_presented, index=False)
     paths = {}
     for name, frame in (
-        ("master", master), ("status", status), ("pairs", pairs), ("summary", summary),
+        ("master", master), ("status", status), ("summary", summary),
     ):
         paths[name] = tmp_path / f"{name}.csv"
         frame.to_csv(paths[name], index=False)
@@ -109,7 +114,7 @@ def _write_bundle(tmp_path: Path) -> dict:
     )
     return load_identity_functional_qc_bundle(
         fish_id=FISH, roi_master_path=paths["master"], hcr_status_path=paths["status"],
-        hcr_pairs_path=paths["pairs"], trace_summary_path=paths["summary"],
+        trace_summary_path=paths["summary"],
         trace_payload_path=paths["payload"], motion_auc_points_path=paths["points"],
         motion_auc_counts_path=paths["counts"], presented_response_path=paths_presented,
     )
@@ -126,7 +131,8 @@ def test_population_matrix_uses_all_complete_cells_and_fixed_pair_order(tmp_path
     assert matrix["normalized"].shape == (3, 10)
     assert matrix["stim_order"][:4] == ["LB_trajectory", "RB_trajectory", "LC_trajectory", "RC_trajectory"]
     assert matrix["n_dropped_incomplete"] == 0
-    assert set(matrix["annotations"]["identity_bucket"]) == {"pth2", "unidentified"}
+    # The whole-population raster annotates every ROI with its master identity_label (ROI-centric).
+    assert set(matrix["annotations"]["identity_bucket"]) == {"pth2/sst1.2", "pth2"}
     assert len(render_population_response_raster(matrix, fish_id=FISH).axes) >= 5
 
 
@@ -135,7 +141,8 @@ def test_hcr_trace_rows_allow_coexpression_without_duplicate_gene_rows(tmp_path:
     rows = build_marker_trace_rows(bundle)
     assert len(rows) == 20
     assert rows[["gene", "plane_idx", "func_label", "stim_type"]].duplicated().sum() == 0
-    assert rows[["plane_idx", "func_label"]].drop_duplicates().shape[0] == 1
+    # Only the retained ROI 1 of co-labelled cell 10; never the responsive second view ROI 2.
+    assert rows[["plane_idx", "func_label"]].drop_duplicates().values.tolist() == [[0, 1]]
     figure, plotted = render_marker_stimulus_traces(bundle)
     assert len(figure.axes) == 10
     assert set(plotted["gene"]) == {"pth2", "sst1.2"}
@@ -144,11 +151,12 @@ def test_hcr_trace_rows_allow_coexpression_without_duplicate_gene_rows(tmp_path:
 def test_status_and_coverage_keep_hcr_and_roi_denominators_separate(tmp_path: Path) -> None:
     bundle = _write_bundle(tmp_path)
     status, coverage, coverage_rows = build_status_coverage_tables(bundle)
-    assert status["count"].sum() == 5
+    assert status["count"].sum() == 6  # HCR labels, from hcr_activity_status.csv
     assert dict(zip(coverage["coverage"], coverage["count"])) == {
         "accepted HCR identity": 1, "unidentified": 1,
     }
     assert len(coverage_rows) == 2
+    assert dict(zip(coverage_rows["func_label"], coverage_rows["identity_bucket"])) == {1: "pth2/sst1.2", 2: "unidentified"}
     figure, tables = render_status_coverage(bundle)
     assert len(figure.axes) == 2
     assert tables["coverage"]["count"].sum() == 2
@@ -162,7 +170,6 @@ def test_loader_rejects_mixed_generation_trace_payload(tmp_path: Path) -> None:
         load_identity_functional_qc_bundle(
             fish_id=FISH, roi_master_path=bundle["paths"]["master"],
             hcr_status_path=bundle["paths"]["hcr_status"],
-            hcr_pairs_path=bundle["paths"]["hcr_pairs"],
             trace_summary_path=summary_path, trace_payload_path=bundle["paths"]["trace_payload"],
             motion_auc_points_path=bundle["paths"]["motion_auc_points"],
             motion_auc_counts_path=bundle["paths"]["motion_auc_counts"],
@@ -224,9 +231,9 @@ def test_population_matrix_reads_signed_auc_independently_of_display_traces(tmp_
 
 
 def test_identity_anatomy_rows_place_rois_that_lost_their_anatomy_claim(tmp_path: Path) -> None:
-    # ROI 1 is HCR-selected but has no matched anatomy-label centroid (claim lost);
-    # it is placed at its own projected centroid.
+    # ROI 1 has no matched anatomy-label centroid; it is placed at its own projected centroid.
     bundle = _write_bundle(tmp_path)
     rows = build_identity_function_anatomy_rows(bundle)
+    assert rows["func_label"].tolist() == [1]
     roi1 = rows.loc[rows["func_label"].eq(1)].iloc[0]
     assert (roi1["centroid_x_func_anat"], roi1["centroid_y_func_anat"]) == (2.0, 3.0)

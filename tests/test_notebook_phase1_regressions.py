@@ -477,6 +477,18 @@ class NotebookPhase1RegressionTests(unittest.TestCase):
         self.assertNotIn("conf_to_func_pairs.csv'", source_56)
         self.assertNotIn("CONF_FUNC_CSV", source_56)
 
+    def test_identified_cell_notebook_cells_use_geometry_first_pairs(self) -> None:
+        for tag in ("53", "56f-qc", "56f-qc-activity", "56h", "57"):
+            source = single_fish_stages._CELL_SOURCE_BY_TAG[tag]
+            self.assertIn("load_geometry_first_gene_pairs(OUT_REG", source, tag)
+            self.assertNotIn("CONF_FUNC_CSV", source, tag)
+            self.assertNotIn("/ 'conf_to_func_pairs.csv'", source, tag)
+        source_56h = single_fish_stages._CELL_SOURCE_BY_TAG["56h"]
+        # Low-activity trace ROIs are geometry-first; the HCR-label status donuts stay on hcr_activity_status.csv.
+        self.assertIn("_gf_pairs_56h['response_class'].astype(str) == 'low activity'", source_56h)
+        self.assertNotIn("low_df.get('selected_func_label'", source_56h)
+        self.assertIn("status_csv_56h = OUT_REG / 'hcr_activity_status.csv'", source_56h)
+
     def test_cell_57a_responsive_identity_donut_uses_package_renderer_only(self) -> None:
         cell = _code_cell_by_tag("57a-responsive-identity-donut")
         self.assertIn(

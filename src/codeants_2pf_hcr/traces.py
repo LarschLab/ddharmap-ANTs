@@ -120,6 +120,12 @@ def resolve_conf_func_csv_analysis(
     conf_func_csv: str | Path | None = None,
     fish_id: str | None = None,
 ) -> Path:
+    """Resolve the HCR-centric ``conf_to_func_pairs.csv`` path (honours ``CONF_FUNC_CSV_ANALYSIS``).
+
+    Deprecated: no package code uses it since identified-cell ROIs became geometry-first
+    (decision 2026-11-25; use ``load_geometry_first_gene_pairs``). Kept for
+    ``tools/refactor_notebook_phase3.py``.
+    """
     out_reg_path = Path(out_reg)
     default_conf = out_reg_path / "conf_to_func_pairs.csv"
     rc = run_config if isinstance(run_config, dict) else {}

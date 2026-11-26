@@ -1,9 +1,11 @@
 """Read-only identity-functional review figures for QC notebook 06.
 
-Whole-population views remain ROI-centric. Marker traces, HCR status, and the
-identified-response anatomy map are explicitly HCR-centric. Responsive identity
-coverage is hybrid: its denominator is the responsive ROI master and its identity
-lookup comes from selected HCR pairs.
+Whole-population views remain ROI-centric. HCR-label status rings and counts are
+HCR-centric (``hcr_activity_status.csv``). Since decision 2026-11-25 the ROI of each
+identified cell (marker traces, identity coverage, identity anatomy map) is
+geometry-first: the ROI master's retained ROI per identity-assigned anatomy cell
+(``traces.build_geometry_first_gene_pairs``), never chosen by response. Responsive
+identity coverage stays hybrid: its denominator is the responsive ROI master.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import pandas as pd
 from scipy.cluster.hierarchy import leaves_list, linkage
 
 from ..spatial import norm01
+from ..traces import build_geometry_first_gene_pairs
 from .analysis import render_single_fish_50l_gene_auc_panel
 
 _ROI_KEYS = ("plane_idx", "func_label")
@@ -75,20 +78,18 @@ def _require(frame: pd.DataFrame, columns: Sequence[str], *, label: str) -> None
 
 def load_identity_functional_qc_bundle(
     *, fish_id: str, roi_master_path: str | Path, hcr_status_path: str | Path,
-    hcr_pairs_path: str | Path, trace_summary_path: str | Path,
+    trace_summary_path: str | Path,
     trace_payload_path: str | Path, motion_auc_points_path: str | Path,
     motion_auc_counts_path: str | Path, presented_response_path: str | Path,
 ) -> dict[str, Any]:
     """Load and cross-check the persisted inputs for identity-functional review."""
     master_path, master = _read_csv(roi_master_path, label="ROI master", fish_id=fish_id)
     status_path, status = _read_csv(hcr_status_path, label="HCR activity status", fish_id=fish_id)
-    pairs_path, pairs = _read_csv(hcr_pairs_path, label="selected HCR pairs", fish_id=fish_id)
     summary_path, summary = _read_csv(trace_summary_path, label="Q1 trace summary", fish_id=fish_id)
     points_path, points = _read_csv(motion_auc_points_path, label="motion AUC points", fish_id=fish_id)
     counts_path, counts = _read_csv(motion_auc_counts_path, label="motion AUC counts", fish_id=fish_id)
     _require(master, (*_ROI_KEYS, "identity_label", "response_is_active", "response_class", "bpi_category", "centroid_x_func_anat", "centroid_y_func_anat"), label="ROI master")
     _require(status, ("gene", "anat_label", "functional_status"), label="HCR activity status")
-    _require(pairs, ("gene", "plane", "func_label", "response_is_active", "response_class", "is_selected_for_analysis"), label="selected HCR pairs")
     _require(summary, (*_ROI_KEYS, "session_label", "stim_type", "any_presented_response_state"), label="Q1 trace summary")
     presented_path, presented = _read_csv(presented_response_path, label="Q1 presented-stimulus signed AUC", fish_id=fish_id)
     _require(presented, (*_ROI_KEYS, "session_label", "stim_type", "mean_auc_dff"), label="Q1 presented-stimulus signed AUC")
@@ -121,19 +122,16 @@ def load_identity_functional_qc_bundle(
         raise RuntimeError("Q1 numeric trace payload does not align with its summary")
     summary = summary.copy()
     summary["mean_trace"] = list(traces)
-    pairs = pairs.loc[_as_bool(pairs["is_selected_for_analysis"])].copy()
-    pairs["plane_idx"] = pd.to_numeric(pairs["plane"], errors="coerce")
-    pairs["func_label"] = pd.to_numeric(pairs["func_label"], errors="coerce")
-    if pairs[["plane_idx", "func_label"]].isna().any(axis=None):
-        raise ValueError("Selected HCR pairs contain invalid functional ROI keys")
-    pairs[["plane_idx", "func_label"]] = pairs[["plane_idx", "func_label"]].astype(int)
+    # Identified-cell ROIs: geometry-first (decision 2026-11-25); raises until assign-hcr-identity wrote the dedup columns.
+    gene_pairs = build_geometry_first_gene_pairs(master, status, tag="[QC06 identity-functional]")
+    gene_pairs["plane_idx"] = gene_pairs["plane"]
     return {
         "fish_id": str(fish_id), "master": master, "hcr_status": status,
-        "hcr_pairs": pairs, "trace_summary": summary, "tvec": tvec,
+        "gene_pairs": gene_pairs, "trace_summary": summary, "tvec": tvec,
         "trace_metadata": metadata, "motion_auc_points": points,
         "motion_auc_counts": counts, "presented_response": presented, "read_only": True,
         "paths": {
-            "master": master_path, "hcr_status": status_path, "hcr_pairs": pairs_path,
+            "master": master_path, "hcr_status": status_path,
             "trace_summary": summary_path, "trace_payload": payload_path,
             "motion_auc_points": points_path, "motion_auc_counts": counts_path, "presented_response": presented_path,
         },
@@ -229,13 +227,13 @@ def render_population_response_raster(matrix_bundle: Mapping[str, Any], *, fish_
 
 
 def build_marker_trace_rows(bundle: Mapping[str, Any]) -> pd.DataFrame:
-    """Join selected HCR-centric responsive pairs to the hash-bound Q1 traces."""
-    pairs = pd.DataFrame(bundle["hcr_pairs"]).copy()
+    """Join responsive geometry-first identified-cell ROIs to the hash-bound Q1 traces."""
+    pairs = pd.DataFrame(bundle["gene_pairs"]).copy()
     pairs = pairs.loc[_as_bool(pairs["response_is_active"]), ["gene", *_ROI_KEYS]].drop_duplicates()
     summary = pd.DataFrame(bundle["trace_summary"])
     joined = pairs.merge(summary, on=list(_ROI_KEYS), how="left", validate="many_to_many", indicator=True)
     if joined["_merge"].ne("both").any():
-        raise ValueError("Selected responsive HCR pairs are missing from the Q1 trace payload")
+        raise ValueError("Responsive identified-cell ROIs are missing from the Q1 trace payload")
     joined = joined.drop(columns="_merge")
     if joined.duplicated(["gene", *_ROI_KEYS, "stim_type"]).any():
         raise ValueError("Marker trace join produced duplicate gene/ROI/stimulus rows")
@@ -383,7 +381,7 @@ def build_status_coverage_tables(bundle: Mapping[str, Any]) -> tuple[pd.DataFram
         master["response_is_active"] & master["bpi_category"].isin(responsive_categories),
         [*_ROI_KEYS, "response_class"],
     ].copy()
-    pairs = pd.DataFrame(bundle["hcr_pairs"])[["gene", *_ROI_KEYS]].drop_duplicates()
+    pairs = pd.DataFrame(bundle["gene_pairs"])[["gene", *_ROI_KEYS]].drop_duplicates()
     combo = pairs.groupby(list(_ROI_KEYS))["gene"].agg(lambda values: "/".join(sorted(set(values.astype(str))))).rename("identity_bucket").reset_index()
     coverage_rows = responsive.merge(combo, on=list(_ROI_KEYS), how="left", validate="one_to_one")
     coverage_rows["identity_bucket"] = coverage_rows["identity_bucket"].fillna("unidentified")
@@ -433,28 +431,26 @@ def render_status_coverage(
     ax.set_title("B. ROI-centric responsive identity coverage", fontweight="bold")
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(frameon=False, loc="upper right")
-    ax.text(0, -0.11 * total, "Identity from selected HCR pairs; denominator remains ROI-centric", ha="center", color="#a33", fontweight="bold", fontsize=9)
+    ax.text(0, -0.11 * total, "Identity from geometry-first identified ROIs; denominator remains ROI-centric", ha="center", color="#a33", fontweight="bold", fontsize=9)
     fig.suptitle(f"{bundle['fish_id']}: functional status and responsive-identity coverage", fontsize=15, fontweight="bold", y=0.975)
     fig.text(0.5, 0.905, "HCR-label fate and ROI-population coverage stay in separate panels", ha="center", fontsize=9.5)
     return fig, {"status_counts": status, "coverage": coverage, "coverage_rows": coverage_rows}
 
 
 def build_identity_function_anatomy_rows(bundle: Mapping[str, Any]) -> pd.DataFrame:
-    """Collapse selected responsive HCR genes to exact per-ROI combinations.
+    """Collapse responsive identified-cell genes to exact per-ROI combinations.
 
     Positions are each functional ROI's own centroid projected onto the anatomy grid
-    (``centroid_*_func_anat``). The matched anatomy-label centroid (``centroid_*_anat``)
-    is missing for ROIs that lost a one-to-one anatomy claim, which HCR-centric local
-    selection can still choose.
+    (``centroid_*_func_anat``), defined for every ROI.
     """
-    pairs = pd.DataFrame(bundle["hcr_pairs"]).copy()
+    pairs = pd.DataFrame(bundle["gene_pairs"]).copy()
     pairs = pairs.loc[_as_bool(pairs["response_is_active"])]
     combo = pairs.groupby(list(_ROI_KEYS))["gene"].agg(lambda values: "/".join(sorted(set(values.astype(str))))).rename("identity_bucket").reset_index()
     master = pd.DataFrame(bundle["master"])
     cols = [*_ROI_KEYS, "centroid_x_func_anat", "centroid_y_func_anat", "response_class"]
     rows = combo.merge(master[cols], on=list(_ROI_KEYS), how="left", validate="one_to_one", indicator=True)
     if rows["_merge"].ne("both").any() or rows[["centroid_x_func_anat", "centroid_y_func_anat"]].isna().any(axis=None):
-        raise ValueError("Selected responsive HCR ROIs lack anatomy-grid coordinates")
+        raise ValueError("Responsive identified-cell ROIs lack anatomy-grid coordinates")
     return rows.drop(columns="_merge")
 
 

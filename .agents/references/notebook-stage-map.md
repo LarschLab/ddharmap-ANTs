@@ -94,7 +94,7 @@ provenance and pins that spatial manifest before any writer can start.
 - Whole-population identity -> `functional_roi_activity_identity.csv`.
 - Identified-cell activity inference -> `functional_roi_activity_identity.csv` geometry-first route (`has_identity_assigned` & `is_retained_one_per_anatomy_cell`, appended by `assign-hcr-identity`; decision 2026-11-25).
 - Identified-cell activity export -> HCR-centric outputs from `[50]` (non-primary, response-aware since 2026-11-25).
-- `[51]`, `[56]` and `[57a]` take identified-cell ROIs from the ROI master (geometry-first, 2026-11-25), not from `conf_to_func_pairs.csv`; `[50e]` and `[57b]` stay HCR-label status views of `hcr_activity_status.csv`.
+- `[51]`, `[53]`, `[56]`, `[56f-qc]`, `[56f-qc-activity]`, `[56h]` (traces and low-activity pairs), `[57]` and `[57a]` take identified-cell ROIs from the ROI master (geometry-first, 2026-11-25), not from `conf_to_func_pairs.csv` / `hcr_activity_status.csv` selected ROIs; `[50e]`, `[57b]` and the `[56h]` donuts stay HCR-label status views of `hcr_activity_status.csv`.
 - Response semantics -> `[50ia]` / activity stage.
 - Geometry matching -> matching stage only.
 - Figure semantics -> downstream table filtering only; figures do not infer identity or response state.
