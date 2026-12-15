@@ -464,3 +464,106 @@ def test_c_key_toggles_hcr_and_stays_in_sync_with_checkbox(tmp_path):
     finally:
         viewer.close()
         session.close()
+
+
+def test_marking_works_with_mask_outlines_hidden(tmp_path):
+    import numpy as np
+    dataset = make_dataset(tmp_path / 'data')
+    session = AnnotationSession(dataset, tmp_path / 'session', 'GUI reviewer')
+    controls = {}
+    viewer = create_viewer(dataset, session, show=False, controls=controls)
+    try:
+        viewer.layers['Ex-vivo masks'].visible = False
+        spacing = np.asarray(dataset.manifest['grid']['spacing_xyz'])[::-1]
+        cell = np.argwhere(dataset.labels == 11).mean(0).round() * spacing
+        _drag(controls['click_or_pan'], viewer, 1, cell, (100, 100), [])
+        assert {k: set(v) for k, v in controls['pending'].items() if v} == {controls['stack'].currentData(): {11}}
+        pending = controls['layers']['pending']
+        assert pending.visible and 11 in pending.colormap.color_dict  # still drawn orange
+        _drag(controls['click_or_pan'], viewer, 1, cell, (100, 100), [])  # click again unmarks
+        assert not any(controls['pending'].values())
+        # Outside the grid nothing happens.
+        _drag(controls['click_or_pan'], viewer, 1, cell * 0 - 50, (100, 100), [])
+        assert not any(controls['pending'].values())
+    finally:
+        viewer.close()
+        session.close()
+
+
+def test_x_key_toggles_mask_outlines_whichever_layer_is_active(tmp_path):
+    dataset = make_dataset(tmp_path / 'data')
+    session = AnnotationSession(dataset, tmp_path / 'session', 'GUI reviewer')
+    controls = {}
+    viewer = create_viewer(dataset, session, show=False, controls=controls)
+    try:
+        masks = viewer.layers['Ex-vivo masks']
+        keys = viewer.window._qt_viewer._key_map_handler  # napari's own dispatch: layer shortcuts first
+        for layer in viewer.layers:
+            viewer.layers.selection.active = layer
+            before, label = masks.visible, masks.selected_label
+            keys.press_key('x')
+            keys.release_key('x')
+            assert masks.visible is not before, layer.name
+            assert masks.selected_label == label  # napari's Labels X (swap label) did not run
+        assert session.revision == 0
+    finally:
+        viewer.close()
+        session.close()
+
+
+def test_unmarking_a_cell_removes_its_yellow_outline(tmp_path):
+    import numpy as np
+    dataset = make_dataset(tmp_path / 'data')
+    session = AnnotationSession(dataset, tmp_path / 'session', 'GUI reviewer')
+    controls = {}
+    viewer = create_viewer(dataset, session, show=False, controls=controls)
+    try:
+        selected = controls['layers']['selected']
+        spacing = np.asarray(dataset.manifest['grid']['spacing_xyz'])[::-1]
+        cell = np.argwhere(dataset.labels == 11).mean(0).round() * spacing
+        click = lambda: _drag(controls['click_or_pan'], viewer, 1, cell, (100, 100), [])
+        click()  # mark: orange, outlined
+        assert 11 in selected.colormap.color_dict
+        sides_marked = [w.pixmap().toImage() for w in controls['orthogonal_labels']]
+        click()  # unmark: no outline in the image or the side views
+        assert 11 not in selected.colormap.color_dict
+        assert controls['ortho_state']['outline_selected'] is False
+        assert any(w.pixmap().toImage() != old for w, old in zip(controls['orthogonal_labels'], sides_marked))
+        queue = controls['queue']
+        queue.setCurrentIndex((queue.currentIndex() + 1) % queue.count())  # a list refresh keeps it off
+        assert 11 not in selected.colormap.color_dict
+        controls['select_cell'](11)  # choosing the cell on purpose outlines it again
+        assert 11 in selected.colormap.color_dict
+    finally:
+        viewer.close()
+        session.close()
+
+
+def test_approving_a_marked_positive_returns_it_to_unreviewed(tmp_path):
+    dataset = make_dataset(tmp_path / 'data')
+    session = AnnotationSession(dataset, tmp_path / 'session', 'GUI reviewer')
+    controls = {}
+    viewer = create_viewer(dataset, session, show=False, controls=controls)
+    try:
+        controls['toggle_mark'](11)
+        controls['approve']('positives')
+        assert session.rows[('pth2-r1', 11)]['call'] == 'positive'
+        # Mark the positive cell 11 (removal) and the unreviewed cell 22 (addition), then approve once.
+        controls['toggle_mark'](11)
+        controls['toggle_mark'](22)
+        assert 'Approve 1 as positive, 1 back to unreviewed' in controls['approve_button'].text()
+        controls['approve']('positives')
+        assert session.rows[('pth2-r1', 11)]['call'] == 'unreviewed'
+        assert session.rows[('pth2-r1', 22)]['call'] == 'positive'
+        assert not controls['pending']['pth2-r1']
+        controls['undo'].click()  # the removal is its own undo step
+        assert session.rows[('pth2-r1', 11)]['call'] == 'positive'
+        assert session.rows[('pth2-r1', 22)]['call'] == 'positive'
+        # A removal alone is enough to approve; other stacks are untouched.
+        controls['toggle_mark'](11)
+        controls['approve']('positives')
+        assert session.rows[('pth2-r1', 11)]['call'] == 'unreviewed'
+        assert all(session.rows[('cort-r1', n)]['call'] == 'unreviewed' for n in (11, 22))
+    finally:
+        viewer.close()
+        session.close()

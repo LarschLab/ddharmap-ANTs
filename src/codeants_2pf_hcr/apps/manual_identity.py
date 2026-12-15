@@ -15,8 +15,9 @@ TIPS = {
              'positive for several markers. Marks and calls belong to the stack shown here.',
     'selected': 'The cell you last clicked or picked from the list. It is outlined in yellow in the image '
                 'and shown in the XZ/YZ side views below.',
-    'approve': 'Record every marked cell of this stack as "positive" in one step. The step is journaled and can be '
-               'undone. You can choose whether unmarked cells become "negative".',
+    'approve': 'Record every marked cell of this stack as "positive" in one step; marked cells that are already '
+               'positive go back to "unreviewed". Journaled and undoable. You can choose whether unmarked cells '
+               'become "negative".',
     'clear': 'Remove all pending marks for this stack without recording anything.',
     'counts': 'Pending = marked but not yet approved. Positive/negative = recorded calls. '
               'Unreviewed cells never count as negative.',
@@ -256,7 +257,9 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     centers = ndimage.center_of_mass(np.ones(dataset.labels.shape, dtype=np.uint8), dataset.labels, dataset.review_eligible)
     centers = {label: tuple(int(round(v)) for v in center) for label, center in zip(dataset.review_eligible, centers)}
     pending = {stack: set(map(int, labels_)) & set(dataset.eligible) for stack, labels_ in session.view.get('pending', {}).items()}
-    state = {'label': session.view.get('label', dataset.review_eligible[0]), 'stack': first_stack}
+    # 'outline_selected' is False after a click unmarks a cell: it stays the target of single-cell
+    # calls, but gets no yellow outline.
+    state = {'label': session.view.get('label', dataset.review_eligible[0]), 'stack': first_stack, 'outline_selected': True}
     if state['label'] not in centers:
         state['label'] = dataset.review_eligible[0]
     # Where the side views cut (y, x); Z is the image's current slice.
@@ -291,12 +294,12 @@ def create_viewer(dataset, session, *, show=True, controls=None):
 
     mark_box = QGroupBox('Mark positive cells')
     mark_box.setToolTip('Scroll through Z and click every cell that contains HCR signal to mark it (orange). '
-                        'Click again to unmark. Option/Alt-click only selects a cell (yellow outline) without marking it. '
+                        'Click again to unmark. Marking a green (positive) cell and approving returns it to unreviewed. Option/Alt-click only selects a cell (yellow outline) without marking it. '
                         'When done, approve all marks at once. Marks are kept when you close the window.')
     mark_layout = QVBoxLayout(mark_box)
     mark_layout.setContentsMargins(6, 4, 6, 4)
     mark_layout.setSpacing(4)
-    howto = QLabel('Click = mark/unmark · ⌥-click = select only\nScroll = Z · ⌘+scroll = zoom · right-drag = pan\nC = show/hide HCR')
+    howto = QLabel('Click = mark/unmark · ⌥-click = select only\nScroll = Z · ⌘+scroll = zoom · right-drag = pan\nC = show/hide HCR · X = show/hide mask outlines')
     howto.setToolTip(mark_box.toolTip())
     mark_layout.addWidget(howto)
     counts = QLabel()
@@ -540,7 +543,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         positives = ({r['exvivo_label_id'] for r in stack_rows() if r['call'] == 'positive'}
                      if show_positive.isChecked() else set())
         marked = active_pending()
-        for wanted, color in ((positives - marked, POSITIVE_COLOR), (marked, PENDING_COLOR), ({state['label']}, SELECTED_COLOR)):
+        outlined = {state['label']} if state['outline_selected'] else set()
+        for wanted, color in ((positives - marked, POSITIVE_COLOR), (marked, PENDING_COLOR), (outlined, SELECTED_COLOR)):
             rgb[outline(lab, wanted & set(np.unique(lab).tolist()))] = color[:3]
         rgb = np.ascontiguousarray((rgb * 255).astype(np.uint8))
         image = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888).copy()
@@ -636,7 +640,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         # Z is deliberately absent: orthogonal image content depends only on the XY cut.
         appearance = tuple((id(layer.data), tuple(layer.contrast_limits), layer.gamma,
                             layer.opacity, layer.visible) for layer in (anatomy, marker_layer))
-        key = (y, x, state.get('ortho_width'), state['stack'], state['label'], session.revision,
+        key = (y, x, state.get('ortho_width'), state['stack'], state['label'], state['outline_selected'], session.revision,
                frozenset(pending.get(state['stack'], ())), show_positive.isChecked(), show_scope.isChecked(), appearance)
         if state.get('ortho_cache_key') != key:
             state['ortho_bases'] = (
@@ -713,7 +717,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         pending_layer.colormap = _label_colormap(marked, PENDING_COLOR)
         positives = [r['exvivo_label_id'] for r in stack_rows() if r['call'] == 'positive'] if show_positive.isChecked() else []
         positive_layer.colormap = _label_colormap(positives, POSITIVE_COLOR)
-        selected.colormap = _label_colormap([state['label']], SELECTED_COLOR)
+        selected.colormap = _label_colormap([state['label']] if state['outline_selected'] else [], SELECTED_COLOR)
 
     def refresh_status():
         rows = stack_rows()
@@ -724,7 +728,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         counts.setText(scope_text + f'<b>{marked}</b> pending · <span style="color:#4fdc6a">{tally["positive"]} positive</span> · '
                        f'{tally["negative"]} negative<br>{tally["uncertain"]} uncertain · {tally["unassessable"]} unassessable · '
                        f'{tally["unreviewed"]} unreviewed')
-        approve.setText(f'Approve {marked} as positive…')
+        removals = sum(session.rows[(state['stack'], n)]['call'] == 'positive' for n in active_pending())
+        approve.setText(f'Approve {marked - removals} as positive' + (f', {removals} back to unreviewed' if removals else '') + '…')
         approve.setEnabled(not session.journal_failed)
         clear.setEnabled(bool(marked))
         row = session.rows[(state['stack'], state['label'])]
@@ -740,10 +745,11 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         viewer.dims.set_point(0, z * spacing[0])
         viewer.camera.center = (z * spacing[0], y * spacing[1], x * spacing[2])
 
-    def select_cell(label, *, move=False):
+    def select_cell(label, *, move=False, outline=True):
         if label not in centers:
             return
         state['label'] = label
+        state['outline_selected'] = outline
         if move:
             move_view_to(label)
             state['cursor'][:] = centers[label][1:]
@@ -771,7 +777,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
             return
         marked = pending.setdefault(state['stack'], set())
         marked.symmetric_difference_update({label})
-        select_cell(label)
+        select_cell(label, outline=label in marked)  # an unmarked cell gets no yellow outline
         save_view()
 
     def refresh_queue(*_):
@@ -788,7 +794,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         cell_select.blockSignals(False)
         for button in call_buttons.values():
             button.setEnabled(not session.journal_failed)
-        select_cell(state['label'])
+        select_cell(state['label'], outline=state['outline_selected'])  # a refresh keeps the outline as it was
 
     def change_stack(*_):
         save_view()
@@ -833,12 +839,15 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     def approve_marked(choice=None):
         """choice: None asks; 'positives' or 'with_negatives' skips the dialog."""
         marked = sorted(active_pending())
-        uncovered = set(session.uncovered_labels(state['stack'], marked))
-        ready = [n for n in marked if n not in uncovered]
+        # A marked cell that is already positive is a removal: it goes back to unreviewed.
+        revoke = [n for n in marked if session.rows[(state['stack'], n)]['call'] == 'positive']
+        to_add = [n for n in marked if n not in set(revoke)]
+        uncovered = set(session.uncovered_labels(state['stack'], to_add))
+        ready = [n for n in to_add if n not in uncovered]
         others = [r['exvivo_label_id'] for r in stack_rows() if r['call'] == 'unreviewed' and r['exvivo_label_id'] not in set(marked)]
         others_uncovered = set(session.uncovered_labels(state['stack'], others))
         others_covered = [n for n in others if n not in others_uncovered]
-        if not ready and choice is None:
+        if not ready and not revoke and choice is None:
             QMessageBox.information(panel, 'Nothing to approve', 'Mark cells by clicking them in the image first.')
             return
         if choice is None:
@@ -846,6 +855,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
             box.setWindowTitle('Approve marked cells')
             gene = dataset.markers[state['stack']]['gene']
             text = f'Record <b>{len(ready)}</b> marked cell(s) as <b>{gene}-positive</b> in stack {state["stack"]}?'
+            if revoke:
+                text += f'<br><br><b>{len(revoke)}</b> marked cell(s) are already positive and go back to <b>unreviewed</b>.'
             if uncovered:
                 text += (f'<br><br>{len(uncovered)} marked cell(s) extend outside the imaged area and cannot be positive; '
                          'they stay marked so you can call them uncertain or unassessable.')
@@ -863,6 +874,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         try:
             if ready:
                 session.set_calls(state['stack'], ready, 'positive')
+            if revoke:
+                session.set_calls(state['stack'], revoke, 'unreviewed')
             if choice == 'with_negatives' and others_covered:
                 session.set_calls(state['stack'], others_covered, 'negative')
             pending[state['stack']] = (pending.get(state['stack'], set()) - set(centers)) | set(uncovered)
@@ -904,6 +917,17 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     viewer.camera.mouse_pan = False
     viewer.camera.events.mouse_pan.connect(lambda *_: viewer.camera.mouse_pan and setattr(viewer.camera, 'mouse_pan', False))
 
+    def mask_id_at(world_position):
+        """Mask ID under a world position, read from the masks themselves.
+
+        napari's get_value returns None for a hidden layer; reading the array keeps
+        marking working with the outlines hidden.
+        """
+        index = np.round(labels.world_to_data(world_position)).astype(int)  # same rounding as napari
+        if np.any(index < 0) or np.any(index >= dataset.labels.shape):
+            return None
+        return int(dataset.labels[tuple(index)])
+
     def click_or_pan(_viewer, event):
         """Left click marks (Alt: selects) a cell; right drag pans; right click moves the side views."""
         button = event.button
@@ -925,8 +949,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         if moved:
             return
         # Act where the button went down, so hand jitter cannot move the click onto a neighbour.
-        value = labels.get_value(press_position, world=True)
-        cell = int(value) if value is not None and int(value) in centers else None
+        value = mask_id_at(press_position)
+        cell = value if value is not None and value in centers else None
         if button == 2:
             cut_through(press_position, cell)  # Right-click only moves the side views.
             return
@@ -934,9 +958,9 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         if cell is None:
             return
         if 'Alt' in {str(m) for m in event.modifiers} or any(getattr(m, 'name', '') == 'Alt' for m in event.modifiers):
-            select_cell(int(value))
+            select_cell(cell)
         else:
-            toggle_mark(int(value))
+            toggle_mark(cell)
 
     viewer.mouse_drag_callbacks.append(click_or_pan)
     stack_select.currentIndexChanged.connect(change_stack)
@@ -1021,6 +1045,10 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     viewer.bind_key('p', lambda v: move(-1), overwrite=True)
     viewer.bind_key('m', lambda v: toggle_mark(state['label']), overwrite=True)
     viewer.bind_key('c', lambda v: hcr_visible.toggle(), overwrite=True)
+    # X is also a napari layer shortcut (Image: orient plane; Labels: swap label), which wins over a
+    # viewer binding, so bind it on every layer as well.
+    for keymap_owner in (viewer, *viewer.layers):
+        keymap_owner.bind_key('x', lambda *_: setattr(labels, 'visible', not labels.visible), overwrite=True)
     def invalidate_orthos(*_):
         # Data events can also mean an in-place refresh, so invalidate explicitly.
         state.pop('ortho_cache_key', None)
