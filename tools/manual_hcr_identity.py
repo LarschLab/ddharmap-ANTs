@@ -12,6 +12,8 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('app', help='Open the cellMatcher launcher')
     prepare_fish = sub.add_parser('prepare-fish', help='Discover pipeline inputs for one fish and bind them')
+    prepare_fish.add_argument('--refresh', action='store_true',
+                              help='Rebuild an existing manifest from the current marker stacks and move its session onto it')
     prepare = sub.add_parser('prepare', help='Bind an explicit input config (advanced)')
     prepare.add_argument('--config', required=True)
     prepare.add_argument('--output', required=True)
@@ -48,7 +50,7 @@ def main():
         return view_main(['--manifest', args.manifest, '--session', args.session, '--reviewer', args.reviewer])
     from codeants_2pf_hcr import manual_identity_pipeline as mip
     if args.command == 'prepare-fish':
-        print(mip.prepare_fish_dataset(args.fish_id, args.local_root))
+        print(mip.prepare_fish_dataset(args.fish_id, args.local_root, refresh=args.refresh))
         return 0
     if args.command == 'gate':
         from codeants_2pf_hcr.manual_identity import Dataset

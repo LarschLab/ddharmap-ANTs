@@ -368,6 +368,56 @@ def prepare_dataset(config_path, output_path):
     return output_path
 
 
+def migrate_session_manifest(directory, dataset):
+    """Move a closed session onto a re-prepared dataset whose only changes are marker stacks without calls.
+
+    Calls are stored per (marker stack, ex-vivo label), so they stay valid while the labels, anatomy,
+    eligibility and grid are unchanged and their own stack is unchanged. A changed stack that already has
+    journal events would silently re-target those calls, so it is refused.
+
+    Args:
+        directory: Session folder holding ``dataset_manifest.json`` and ``annotation_events.jsonl``.
+        dataset: The re-prepared ``Dataset``.
+
+    Returns:
+        Sorted stack IDs whose inputs changed.
+
+    Raises:
+        ValueError: The session is open, anything besides marker stacks changed, or a changed stack has calls.
+    """
+    directory = Path(directory)
+    lock = directory / 'writer.lock'
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError('Session is open (writer.lock); close it before migration') from None
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(dict(pid=os.getpid(), host=socket.gethostname(), token='migration'), f)
+        old = json.loads((directory / 'dataset_manifest.json').read_text())
+        new = dataset.manifest
+        marker_keys = ('markers', 'transform_validation')
+        if {k: v for k, v in old.items() if k not in marker_keys} != {k: v for k, v in new.items() if k not in marker_keys}:
+            raise ValueError('Only marker stacks may change when migrating a session')
+        old_markers = {m['stack_id']: m for m in old['markers']}
+        new_markers = {m['stack_id']: m for m in new['markers']}
+        if old_markers.keys() != new_markers.keys():
+            raise ValueError('Marker stack set changed; a session cannot be migrated across it')
+        changed = sorted(s for s in new_markers if new_markers[s] != old_markers[s])
+        journal = directory / 'annotation_events.jsonl'
+        called = set()
+        if journal.exists():
+            called = {json.loads(line)['stack'] for line in journal.read_text().splitlines() if line.strip()}
+        if called & set(changed):
+            raise ValueError(f'Changed marker stacks already have calls: {sorted(called & set(changed))}')
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        atomic_write(directory / f'dataset_manifest.superseded-{stamp}.json', json.dumps(old, indent=2))
+        atomic_write(directory / 'dataset_manifest.json', json.dumps(new, indent=2))
+        return changed
+    finally:
+        lock.unlink()
+
+
 def recover_session_lock(directory, expected_pid):
     """Explicit recovery of a dead local writer; never take over a live session."""
     path = Path(directory) / 'writer.lock'

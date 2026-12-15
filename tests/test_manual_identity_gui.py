@@ -383,3 +383,84 @@ def test_native_wheel_scrolls_z_command_wheel_zooms_and_buttons_still_step(tmp_p
     finally:
         viewer.close()
         session.close()
+
+
+class _Mouse:
+    """Minimal stand-in for napari's mouse event, mutated between generator steps like the real one."""
+
+    def __init__(self, button, position, pos):
+        self.button, self.position, self.pos = button, tuple(position), tuple(pos)
+        self.type, self.modifiers = 'mouse_press', ()
+
+
+def _drag(callback, viewer, button, start_world, start_screen, moves):
+    """Press at start, move through (world, screen) points, release at the last point."""
+    event = _Mouse(button, start_world, start_screen)
+    steps = callback(viewer, event)
+    next(steps)
+    for world, screen in moves:
+        event.type, event.position, event.pos = 'mouse_move', tuple(world), tuple(screen)
+        next(steps)
+    event.type = 'mouse_release'
+    with pytest.raises(StopIteration):
+        next(steps)
+
+
+def test_left_button_marks_despite_jitter_and_right_drag_pans(tmp_path):
+    import numpy as np
+    dataset = make_dataset(tmp_path / 'data')
+    session = AnnotationSession(dataset, tmp_path / 'session', 'GUI reviewer')
+    controls = {}
+    viewer = create_viewer(dataset, session, show=False, controls=controls)
+    try:
+        click = controls['click_or_pan']
+        assert viewer.camera.mouse_pan is False and viewer.camera.mouse_zoom is True
+        # napari re-applies the active layer's pan setting on layer changes; left-drag panning stays off.
+        for layer in list(viewer.layers):
+            viewer.layers.selection.active = layer
+            assert viewer.camera.mouse_pan is False
+        spacing = np.asarray(dataset.manifest['grid']['spacing_xyz'])[::-1]
+        cell = np.argwhere(dataset.labels == 11).mean(0).round() * spacing
+        # A left click whose pointer wobbles a few pixels still marks the cell where the button went down.
+        _drag(click, viewer, 1, cell, (100, 100), [(cell + [0, 0.5, 0.5], (103, 102))])
+        marked = {k: set(v) for k, v in controls['pending'].items() if v}
+        assert marked and all(v == {11} for v in marked.values())
+        # A long left drag is neither a click nor a pan.
+        center = tuple(viewer.camera.center)
+        _drag(click, viewer, 1, cell, (100, 100), [(cell + [0, 20, 20], (160, 160))])
+        assert {k: set(v) for k, v in controls['pending'].items() if v} == marked
+        assert tuple(viewer.camera.center) == center
+        # A right drag moves the view so the pressed image point stays under the pointer; nothing is marked.
+        _drag(click, viewer, 2, cell, (100, 100), [(cell + [0, 0, 10], (140, 100))])
+        assert np.allclose(np.subtract(viewer.camera.center, center)[-2:], [0, -10])
+        assert {k: set(v) for k, v in controls['pending'].items() if v} == marked
+        # A right click without dragging still only moves the side-view cut to the cell.
+        center = tuple(viewer.camera.center)
+        _drag(click, viewer, 2, cell, (100, 100), [])
+        cell_y, cell_x = [int(v) for v in np.argwhere(dataset.labels == 11).mean(0).round()[1:]]
+        assert controls['ortho_state']['cursor'] == [cell_y, cell_x]
+        assert tuple(viewer.camera.center) == center
+    finally:
+        viewer.close()
+        session.close()
+
+
+def test_c_key_toggles_hcr_and_stays_in_sync_with_checkbox(tmp_path):
+    from app_model.types import KeyBinding
+    dataset = make_dataset(tmp_path / 'data')
+    session = AnnotationSession(dataset, tmp_path / 'session', 'GUI reviewer')
+    controls = {}
+    viewer = create_viewer(dataset, session, show=False, controls=controls)
+    try:
+        box = controls['hcr_visible']
+        marker = next(layer for layer in viewer.layers if layer.name.startswith('HCR: '))
+        assert 'C' in box.text() and box.isChecked() and marker.visible
+        press_c = viewer.keymap[KeyBinding.from_str('C')]
+        press_c(viewer)
+        assert not marker.visible and not box.isChecked()
+        press_c(viewer)
+        assert marker.visible and box.isChecked()
+        assert session.revision == 0  # display only; nothing journaled
+    finally:
+        viewer.close()
+        session.close()

@@ -43,7 +43,7 @@ TIPS = {
             'line to hide background below it; drag the blue line to saturate bright signal above it.',
     'gamma': 'Brightness curve. Lower values brighten dim signal without changing the cut-offs.',
     'auto': 'Set the cut-offs to the 1st and 99.8th percentile of intensities inside the imaged area.',
-    'hcr_visible': 'Show or hide the HCR channel to compare against the GCaMP anatomy.',
+    'hcr_visible': 'Show or hide the HCR channel to compare against the GCaMP anatomy. Shortcut C.',
     'hcr_opacity': 'Blend strength of the HCR channel over the GCaMP anatomy.',
     'gcamp_opacity': 'Brightness of the GCaMP anatomy underneath the HCR signal.',
 }
@@ -51,6 +51,7 @@ CURSOR_COLOR = '#ff314f'
 SCOPE_COLOR = (0.3, 0.7, 1.0, 1.0)
 SCOPE_SHADE = (0.12, 0.3, 0.55, 0.25)
 
+CLICK_SLOP_PX = 6  # Pointer movement (screen pixels) still counted as a click rather than a drag.
 ORTHO_SPAN_UM = 200  # Fixed width of the side views; independent of zoom so they stay stable and cheap.
 SELECTED_COLOR = (1.0, 0.95, 0.0, 1.0)
 PENDING_COLOR = (1.0, 0.55, 0.0, 0.55)
@@ -295,7 +296,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     mark_layout = QVBoxLayout(mark_box)
     mark_layout.setContentsMargins(6, 4, 6, 4)
     mark_layout.setSpacing(4)
-    howto = QLabel('Click = mark/unmark · ⌥-click = select only\nScroll = Z · ⌘+scroll = zoom')
+    howto = QLabel('Click = mark/unmark · ⌥-click = select only\nScroll = Z · ⌘+scroll = zoom · right-drag = pan\nC = show/hide HCR')
     howto.setToolTip(mark_box.toolTip())
     mark_layout.addWidget(howto)
     counts = QLabel()
@@ -389,7 +390,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     ortho_tip = (f'Side views of the whole stack depth over a fixed {ORTHO_SPAN_UM} µm around the cut, at true physical aspect '
                  'ratio (GCaMP grey, HCR magenta); they do not rescale with zoom. The red lines show where you are: the horizontal line is the current Z slice, '
                  'the vertical line is where the other side view cuts. Click or drag in a side view to jump to that Z slice and '
-                 'move the cut; right-click a cell in the image to cut through it (clicking to mark a cell does the same). A faint '
+                 'move the cut; right-click a cell in the image to cut through it (clicking to mark a cell does the same; '
+                 'right-drag pans instead). A faint '
                  'crosshair with an open centre shows the cut position in the image. '
                  'Outlines: selected cell yellow, marked orange, recorded positives green (if shown). Use them to check that signal '
                  'sits inside a cell in depth, and to spot positive-looking cells you have not marked yet.')
@@ -463,7 +465,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     left_layout = QVBoxLayout(left)
     left_layout.setContentsMargins(4, 4, 4, 4)
     left_layout.addWidget(hist)
-    hcr_visible = QCheckBox('Show HCR')
+    hcr_visible = QCheckBox('Show HCR  (press C)')
     hcr_visible.setChecked(True)
     hcr_visible.setToolTip(TIPS['hcr_visible'])
     hcr_opacity, gcamp_opacity = QSlider(Qt.Horizontal), QSlider(Qt.Horizontal)
@@ -896,24 +898,39 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         except (ValueError, OSError) as exc:
             report(exc)
 
-    @viewer.mouse_drag_callbacks.append
-    def click_cell(_viewer, event):
-        # A press-release without movement is a click; dragging still pans/zooms the view.
-        if event.button not in (1, 2):
+    # napari pans on a left drag, which also swallowed clicks that moved slightly; the right button pans instead.
+    # Scroll and pinch zoom are unaffected. napari copies the active layer's setting onto the camera whenever
+    # the active layer or its mode changes, so switch it back off each time.
+    viewer.camera.mouse_pan = False
+    viewer.camera.events.mouse_pan.connect(lambda *_: viewer.camera.mouse_pan and setattr(viewer.camera, 'mouse_pan', False))
+
+    def click_or_pan(_viewer, event):
+        """Left click marks (Alt: selects) a cell; right drag pans; right click moves the side views."""
+        button = event.button
+        if button not in (1, 2):
             return
-        dragged = False
+        press_position = event.position
+        press_world_yx = np.asarray(press_position[-2:], dtype=float)
+        press_screen = np.asarray(event.pos, dtype=float)
+        moved = False
         yield
         while event.type == 'mouse_move':
-            dragged = True
+            moved = moved or np.hypot(*(np.asarray(event.pos, dtype=float) - press_screen)) > CLICK_SLOP_PX
+            if button == 2 and moved:
+                # Keep the pressed image point under the pointer.
+                shift = press_world_yx - np.asarray(event.position[-2:], dtype=float)
+                center = list(viewer.camera.center)
+                viewer.camera.center = (*center[:-2], center[-2] + shift[0], center[-1] + shift[1])
             yield
-        if dragged:
+        if moved:
             return
-        value = labels.get_value(event.position, world=True)
+        # Act where the button went down, so hand jitter cannot move the click onto a neighbour.
+        value = labels.get_value(press_position, world=True)
         cell = int(value) if value is not None and int(value) in centers else None
-        if event.button == 2:
-            cut_through(event.position, cell)  # Right-click only moves the side views.
+        if button == 2:
+            cut_through(press_position, cell)  # Right-click only moves the side views.
             return
-        cut_through(event.position, cell)
+        cut_through(press_position, cell)
         if cell is None:
             return
         if 'Alt' in {str(m) for m in event.modifiers} or any(getattr(m, 'name', '') == 'Alt' for m in event.modifiers):
@@ -921,6 +938,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         else:
             toggle_mark(int(value))
 
+    viewer.mouse_drag_callbacks.append(click_or_pan)
     stack_select.currentIndexChanged.connect(change_stack)
     filter_select.currentIndexChanged.connect(refresh_queue)
     cell_select.currentIndexChanged.connect(lambda *_: select_cell(cell_select.currentData(), move=follow.isChecked()))
@@ -1002,6 +1020,7 @@ def create_viewer(dataset, session, *, show=True, controls=None):
     viewer.bind_key('n', lambda v: move(1), overwrite=True)
     viewer.bind_key('p', lambda v: move(-1), overwrite=True)
     viewer.bind_key('m', lambda v: toggle_mark(state['label']), overwrite=True)
+    viewer.bind_key('c', lambda v: hcr_visible.toggle(), overwrite=True)
     def invalidate_orthos(*_):
         # Data events can also mean an in-place refresh, so invalidate explicitly.
         state.pop('ortho_cache_key', None)
@@ -1035,8 +1054,8 @@ def create_viewer(dataset, session, *, show=True, controls=None):
         controls = {}
     controls.update(dict(panel=panel, stack=stack_select, queue=filter_select, cells=cell_select, calls=call_buttons,
         undo=undo, redo=redo, freeze=freeze, status=counts, header=header, save_view=save_view,
-        orthogonal_labels=(xz, yz), pick_ortho=pick_ortho, cut_through=cut_through, ortho_state=state, update_orthos=update_orthos, toggle_mark=toggle_mark, select_cell=select_cell, approve=approve_marked,
-        approve_button=approve, clear=clear, pending=pending, histogram=hist, restore_panels=restore_panels,
+        orthogonal_labels=(xz, yz), pick_ortho=pick_ortho, cut_through=cut_through, click_or_pan=click_or_pan, ortho_state=state, update_orthos=update_orthos, toggle_mark=toggle_mark, select_cell=select_cell, approve=approve_marked,
+        approve_button=approve, clear=clear, pending=pending, histogram=hist, restore_panels=restore_panels, hcr_visible=hcr_visible,
         detail=detail, goto=goto, scope_toggle=show_scope, scope_info=scope_info,
         layers=dict(selected=selected, pending=pending_layer, positive=positive_layer, scope=scope_layer)))
     return viewer

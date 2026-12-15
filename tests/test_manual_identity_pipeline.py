@@ -308,3 +308,61 @@ def test_functional_region_missing_corrupted_cache_and_inverse_input_refresh(tmp
     inverse.unlink()
     with pytest.raises(FileNotFoundError, match='saved inverse warp'):
         mip.apply_functional_review_scope(dataset, tmp_path)
+
+
+def _apply_channel_offset(fish, shift_x_um):
+    """Store a reviewed channel offset for rbest pth2 and regenerate its aligned stack with the full chain."""
+    source = fish / '02_reg/00_preprocessing/rbest' / f'{FISH}_rbest_channel3_pth2.nrrd'
+    offset = ants.create_ants_transform(transform_type='AffineTransform', dimension=3)
+    offset.set_parameters([1, 0, 0, 0, 1, 0, 0, 0, 1, shift_x_um, 0, 0])
+    path = source.with_name(f'{source.stem}_channel_offset_0GenericAffine.mat')
+    ants.write_transform(offset, str(path))
+    stack = next(s for s in mip.discover_marker_stacks(mip.fish_pipeline_paths(FISH, fish.parent)) if s['gene'] == 'pth2')
+    fixed = ants.image_read(str(fish / '02_reg/00_preprocessing/2p_anatomy/ex_vivo' / like_name(FISH)))
+    aligned = ants.apply_transforms(fixed=fixed, moving=ants.image_read(str(source)),
+                                    transformlist=[str(p) for p in stack['transforms']], interpolator='linear')
+    ants.image_write(aligned, str(stack['image']))
+    return path
+
+
+def test_channel_offset_joins_chain_and_refresh_keeps_calls_on_unchanged_stacks(tmp_path):
+    fish = make_fish(tmp_path)
+    manifest = mip.prepare_fish_dataset(FISH, tmp_path, log=lambda *_: None)
+    dataset = Dataset(manifest)
+    session = AnnotationSession(dataset, mip.session_dir(dataset), 'tester')
+    session.set_call('r2-sst1.2', 22, 'positive')
+    session.close()
+
+    offset = _apply_channel_offset(fish, shift_x_um=2.0)
+    stacks = {s['gene']: s for s in mip.discover_marker_stacks(mip.fish_pipeline_paths(FISH, tmp_path))}
+    # Applied first, in the source's own space; other stacks are untouched.
+    assert stacks['pth2']['transforms'][-1] == offset
+    assert offset not in stacks['sst1.2']['transforms']
+    with pytest.raises(ValueError, match='Input hash mismatch'):
+        Dataset(manifest)  # the regenerated stack invalidates the old manifest
+
+    assert mip.prepare_fish_dataset(FISH, tmp_path, refresh=True, log=lambda *_: None) == manifest
+    refreshed = Dataset(manifest)
+    assert refreshed.markers['rbest-pth2']['transform_provenance'][-1] == str(offset)
+    validation = refreshed.manifest['transform_validation']['rbest-pth2']
+    assert validation['chain_reproduction_pearson_r'] > .999
+    assert len(list((manifest.parent / 'superseded').glob('*/dataset_manifest.json'))) == 1
+    assert len(list(mip.session_dir(refreshed).glob('dataset_manifest.superseded-*.json'))) == 1
+    reopened = AnnotationSession(refreshed, mip.session_dir(refreshed), 'tester')
+    assert reopened.rows[('r2-sst1.2', 22)]['call'] == 'positive'
+    assert reopened.revision == 1
+    reopened.close()
+
+
+def test_refresh_refuses_to_move_calls_on_a_changed_stack(tmp_path):
+    fish = make_fish(tmp_path)
+    dataset = Dataset(mip.prepare_fish_dataset(FISH, tmp_path, log=lambda *_: None))
+    session = AnnotationSession(dataset, mip.session_dir(dataset), 'tester')
+    session.set_call('rbest-pth2', 11, 'positive')
+    session.close()
+    before = (mip.session_dir(dataset) / 'dataset_manifest.json').read_text()
+    _apply_channel_offset(fish, shift_x_um=2.0)
+    with pytest.raises(ValueError, match=r"Changed marker stacks already have calls: \['rbest-pth2'\]"):
+        mip.prepare_fish_dataset(FISH, tmp_path, refresh=True, log=lambda *_: None)
+    assert (mip.session_dir(dataset) / 'dataset_manifest.json').read_text() == before
+    assert not (mip.session_dir(dataset) / 'writer.lock').exists()

@@ -24,7 +24,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from .manual_identity import CALLS, Dataset, atomic_write, positive_label_id, prepare_dataset, sha256
+from .manual_identity import CALLS, Dataset, atomic_write, migrate_session_manifest, positive_label_id, prepare_dataset, sha256
 
 FISH_ID_RE = re.compile(r"^[A-Z][0-9]{3}_f[0-9]{2}$")
 IDENTITY_SOURCE = "manual_exvivo"
@@ -103,6 +103,18 @@ def _gene_from_token(token):
     return token.replace('sst1_', 'sst1.')
 
 
+def channel_offset_transform(source):
+    """Reviewed correction of one HCR channel against its round's bridge channel, or None.
+
+    A channel acquired on a separate scan track can sit offset from the GCaMP bridge channel that the
+    registration used (L765_f02 rbest pth2: about 6 um in Z). The correction is an ANTs affine stored next
+    to the preprocessed source as ``<source stem>_channel_offset_0GenericAffine.mat``, with a JSON sidecar
+    of its measurement, and maps bridge-aligned points to the source channel.
+    """
+    path = source.with_name(f'{source.stem}_channel_offset_0GenericAffine.mat')
+    return path if path.is_file() else None
+
+
 def discover_marker_stacks(paths):
     """Registered HCR stacks in ex-vivo space with their exact source and transform chain."""
     from .hcr_warp import _bridge_transform_pair
@@ -131,6 +143,10 @@ def discover_marker_stacks(paths):
                 chain = _bridge_transform_pair(reg / '05_rn-exvivo' / 'transMatrices', source_tokens=(round_id,), target_tag='to_exvivo')
             if not chain:
                 raise FileNotFoundError(f'Missing transform chain to ex vivo for {image.name}')
+            offset = channel_offset_transform(sources[0])
+            if offset is not None:
+                # Last in an ANTs transform list is applied first, in the source's own space.
+                chain = (*chain, offset)
             gene = _gene_from_token(token)
             stacks.append(dict(stack_id=f'{round_id}-{gene}' + ('-via-rbest' if via else ''), gene=gene, round_id=round_id,
                                source_channel=f'channel{channel}', source=sources[0], image=image,
@@ -312,8 +328,13 @@ def apply_functional_review_scope(dataset, local_root, *, pipeline_root=None, lo
     return cached
 
 
-def prepare_fish_dataset(fish_id, local_root, *, pipeline_root=None, log=print):
-    """Discover pipeline inputs by convention and write a hash-bound dataset manifest."""
+def prepare_fish_dataset(fish_id, local_root, *, pipeline_root=None, refresh=False, log=print):
+    """Discover pipeline inputs by convention and write a hash-bound dataset manifest.
+
+    With ``refresh``, an existing manifest is rebuilt from the current marker stacks (for example after a
+    channel-offset correction regenerated one), the previous manifest and input config are kept under
+    ``superseded/<UTC time>/``, and an existing review session is moved onto the new manifest.
+    """
     import SimpleITK as sitk
     paths = fish_pipeline_paths(fish_id, local_root, pipeline_root)
     anatomy = exvivo_anatomy_path(paths)
@@ -325,9 +346,15 @@ def prepare_fish_dataset(fish_id, local_root, *, pipeline_root=None, log=print):
     dataset_id = f'{fish_id}_exvivo_{labels_sha[:12]}'
     root = manual_identity_root(paths) / dataset_id
     manifest_path = root / 'dataset_manifest.json'
-    if manifest_path.exists():
+    if manifest_path.exists() and not refresh:
         apply_functional_review_scope(Dataset(manifest_path), local_root, pipeline_root=pipeline_root, log=log)
         return manifest_path
+    if manifest_path.exists():
+        superseded = root / 'superseded' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        superseded.mkdir(parents=True)
+        for name in ('dataset_manifest.json', 'input_config.json'):
+            (root / name).rename(superseded / name)
+        log(f'Previous manifest kept in {superseded}')
     reader = sitk.ImageFileReader()
     reader.SetFileName(str(anatomy))
     reader.ReadImageInformation()
@@ -370,7 +397,11 @@ def prepare_fish_dataset(fish_id, local_root, *, pipeline_root=None, log=print):
         config['unresolved_primary_stack_genes'] = duplicated
     atomic_write(root / 'input_config.json', json.dumps(config, indent=2))
     prepare_dataset(root / 'input_config.json', manifest_path)
-    apply_functional_review_scope(Dataset(manifest_path), local_root, pipeline_root=pipeline_root, log=log)
+    dataset = Dataset(manifest_path)
+    if (session_dir(dataset) / 'dataset_manifest.json').exists():
+        changed = migrate_session_manifest(session_dir(dataset), dataset)
+        log(f'Session moved to the refreshed manifest; changed marker stacks: {", ".join(changed) or "none"}')
+    apply_functional_review_scope(dataset, local_root, pipeline_root=pipeline_root, log=log)
     return manifest_path
 
 
