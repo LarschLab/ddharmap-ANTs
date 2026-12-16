@@ -51,6 +51,7 @@ __all__ = [
     "plot_cross_modality_mask_sizes",
     "build_molecular_identity_fate_table",
     "plot_molecular_identity_fate",
+    "MOLECULAR_FATE_DOMAIN",
     "plot_molecular_correspondence_tiles",
 ]
 
@@ -2063,62 +2064,150 @@ def _molecular_geometry_label_pages(geometry: pd.DataFrame, anatomy_labels: np.n
     return plane_z
 
 
-def build_molecular_identity_fate_table(*, label_paths: Sequence[str | Path], final_pair_paths: Sequence[str | Path], identity_table_path: str | Path, geometry_table_path: str | Path, anatomy_labels_path: str | Path, plane_refs_path: str | Path) -> pd.DataFrame:
-    """Classify molecular labels using frozen tables and geometry-owned label-Z pages."""
-    identity = pd.read_csv(identity_table_path)
+MOLECULAR_FATE_DOMAIN = (
+    "unmatched: no overlapping candidate",
+    "unmatched: small speck",
+    "unmatched: large mask + radius gate",
+    "unmatched: large mask",
+    "unmatched: radius gate",
+    "unmatched: IoU below minimum",
+    "unmatched: one-to-one loser",
+    "unmatched: other",
+    "out-of-plane anatomy label",
+    "in-plane no functional ROI",
+    "in-plane response unavailable",
+    "in-plane low-activity ROI",
+    "in-plane responsive ROI",
+)
+_MOLECULAR_FATE_COLORS = dict(zip(MOLECULAR_FATE_DOMAIN, (
+    "#F2D0D3", "#E8B4B8", "#D98A92", "#C4606C", "#A33E4C", "#8E3442", "#7A2A36", "#5E1F29",
+    "#D0D0D0", "#A8A8A8", "#9EC9E2", "#5A9BC4", "#1F5F8B")))
+ALL_CALLED_CELLS = "all called cells"
+
+
+def _unmatched_reason(candidate: pd.Series | None) -> str:
+    """Why a molecular label has no final pair, from its selected candidate row in the persisted *_matches.csv.
+
+    Gate flags first (speck before size, size+radius kept together), then the IoU quality minimum, then the
+    one-to-one step, whose loser gave its in-vivo nucleus to a closer ex-vivo/HCR label.
+    """
+    if candidate is None:
+        return "unmatched: no overlapping candidate"  # the matcher requires overlap
+    if bool(candidate["is_small_speck"]):
+        return "unmatched: small speck"
+    large = bool(candidate["is_low_confidence_segmentation"])
+    radius = not bool(candidate["passes_anatomy_radius_gate"])
+    if large and radius:
+        return "unmatched: large mask + radius gate"
+    if large:
+        return "unmatched: large mask"
+    if radius:
+        return "unmatched: radius gate"
+    if str(candidate["pair_type"]) == "rejected":
+        return "unmatched: one-to-one loser"
+    if str(candidate["quality"]) != "good":
+        return "unmatched: IoU below minimum"
+    return "unmatched: other"
+
+
+def _retained_response_fate(linked: pd.DataFrame) -> str:
+    """Response fate of an anatomy cell from its retained ROI (one per anatomy cell), as production counts it.
+
+    ``bpi_data_available`` is False for low-activity ROIs too, so the response summary class decides.
+    """
+    unique = linked[linked["has_unique_anat_match"].fillna(False).astype(bool)]
+    if unique.empty:
+        return "in-plane no functional ROI"
+    kept = unique[unique["is_retained_one_per_anatomy_cell"].fillna(False).astype(bool)]
+    classes = set((kept if len(kept) else unique)["response_summary_class"].dropna())
+    if "Responsive neurons" in classes:
+        return "in-plane responsive ROI"
+    if "Low activity" in classes:
+        return "in-plane low-activity ROI"
+    return "in-plane response unavailable"
+
+
+def build_molecular_identity_fate_table(*, label_paths: Sequence[str | Path], final_pair_paths: Sequence[str | Path], match_table_paths: Sequence[str | Path], identity_table_path: str | Path, geometry_table_path: str | Path, anatomy_labels_path: str | Path, plane_refs_path: str | Path, labels_share_ids: bool) -> pd.DataFrame:
+    """Classify every molecular label from frozen tables and geometry-owned label-Z pages.
+
+    Unmatched labels get the reason from their candidate row (``match_table_paths``, the persisted
+    ``*_matches.csv``); matched labels follow their anatomy cell to the retained functional ROI.
+    ``labels_share_ids`` is True when all label files number the same ex-vivo cells (manual identity gate);
+    then an ``all called cells`` group counts each cell once, whatever its number of positive markers.
+    Returns counts per (gene, round, fate) over the complete ``MOLECULAR_FATE_DOMAIN``, with ``unit``.
+    """
+    identity = pd.read_csv(identity_table_path, low_memory=False)
+    missing = {"anat_label", "has_unique_anat_match", "is_retained_one_per_anatomy_cell", "response_summary_class"} - set(identity.columns)
+    if missing:
+        raise ValueError(f"Identity table lacks columns for molecular fates: {sorted(missing)}")
     geometry = pd.read_csv(geometry_table_path)
     anatomy_labels = imread_any(anatomy_labels_path)
     plane_z = _molecular_geometry_label_pages(geometry, anatomy_labels, plane_refs_path)
-    final_by_stem = {Path(p).name.replace("_final_pairs.csv", ""): pd.read_csv(p) for p in final_pair_paths}
-    domain = ("unmatched", "out-of-plane anatomy label", "in-plane no functional ROI candidate", "in-plane response unavailable", "in-plane low-activity ROI", "in-plane responsive ROI")
+    page_labels = [set(np.unique(anatomy_labels[z])) for z in plane_z.values() if 0 <= z < anatomy_labels.shape[0]]
+    stem = lambda p, suffix: Path(p).name.replace(suffix, "")  # noqa: E731
+    final_by_stem = {stem(p, "_final_pairs.csv"): pd.read_csv(p) for p in final_pair_paths}
+    matches_by_stem = {stem(p, "_matches.csv"): pd.read_csv(p).drop_duplicates("conf_label").set_index("conf_label") for p in match_table_paths}
     rows: list[dict] = []
     for raw_path in label_paths:
-        path = Path(raw_path); stem = path.name.replace("_labels_uint16.tif", "")
+        path = Path(raw_path); key = stem(path, "_labels_uint16.tif")
         gene, round_name = _gene_round(path)
-        pairs = final_by_stem.get(stem, pd.DataFrame(columns=["conf_label", "twoP_label"]))
-        mapping = dict(zip(pairs.get("conf_label", []), pairs.get("twoP_label", [])))
+        if key not in matches_by_stem:
+            raise FileNotFoundError(f"No *_matches.csv candidate table for {path.name}")
+        pairs = final_by_stem.get(key, pd.DataFrame(columns=["conf_label", "twoP_label"]))
+        mapping = dict(zip(pairs["conf_label"].astype(int), pairs["twoP_label"].astype(int)))
+        candidates = matches_by_stem[key]
         labels = np.unique(imread_any(path)); labels = labels[labels > 0]
         for conf_label in labels.astype(int):
             anat_label = mapping.get(conf_label)
-            fate = "unmatched"
-            if anat_label is not None:
-                in_plane = any(0 <= z < anatomy_labels.shape[0] and np.any(anatomy_labels[z] == anat_label) for z in plane_z.values())
-                linked = identity[identity.get("anat_label", pd.Series(index=identity.index)).eq(anat_label)]
-                if not in_plane:
-                    fate = "out-of-plane anatomy label"
-                elif linked.empty:
-                    fate = "in-plane no functional ROI candidate"
-                elif not linked.get("has_unique_anat_match", pd.Series(False, index=linked.index)).fillna(False).any():
-                    fate = "in-plane no functional ROI candidate"
-                else:
-                    response = linked[linked.get("has_unique_anat_match", pd.Series(False, index=linked.index)).fillna(False)]
-                    if not response.get("bpi_data_available", pd.Series(False, index=response.index)).fillna(False).any(): fate = "in-plane response unavailable"
-                    elif response.get("response_is_active", pd.Series(False, index=response.index)).fillna(False).any(): fate = "in-plane responsive ROI"
-                    else: fate = "in-plane low-activity ROI"
+            if anat_label is None:
+                fate = _unmatched_reason(candidates.loc[conf_label] if conf_label in candidates.index else None)
+            elif not any(anat_label in page for page in page_labels):
+                fate = "out-of-plane anatomy label"
+            else:
+                fate = _retained_response_fate(identity[identity["anat_label"].eq(anat_label)])
             rows.append({"gene": gene, "round": round_name, "conf_label": conf_label, "anat_label": anat_label, "fate": fate})
     table = pd.DataFrame(rows)
-    if table.empty: return pd.DataFrame(columns=["gene", "round", "fate", "n_labels", "proportion"])
-    counts = table.groupby(["gene", "round", "fate"], observed=False).size().rename("n_labels").reset_index()
-    grid = pd.MultiIndex.from_product([table[["gene", "round"]].drop_duplicates().itertuples(index=False, name=None), domain], names=["pair", "fate"])
-    out = counts.set_index([list(zip(counts.gene, counts["round"])), "fate"]).reindex(grid, fill_value=0).reset_index()
-    out[["gene", "round"]] = pd.DataFrame(out.pop("pair").tolist(), index=out.index)
+    if table.empty:
+        return pd.DataFrame(columns=["gene", "round", "fate", "n_labels", "proportion", "unit"])
+    table["unit"] = "labels of this marker"
+    if labels_share_ids:
+        if (table.groupby("conf_label")["fate"].nunique() > 1).any():
+            raise ValueError("A shared ex-vivo label has different fates across markers; label IDs are not shared")
+        cells = table.drop_duplicates("conf_label").assign(gene=ALL_CALLED_CELLS, round="", unit="called cells (each once)")
+        table = pd.concat([cells, table], ignore_index=True)
+    groups = list(table[["gene", "round", "unit"]].drop_duplicates().itertuples(index=False, name=None))
+    counts = table.groupby(["gene", "round", "unit", "fate"]).size()
+    out = pd.DataFrame([{"gene": g, "round": r, "unit": u, "fate": f, "n_labels": int(counts.get((g, r, u, f), 0))}
+                        for g, r, u in groups for f in MOLECULAR_FATE_DOMAIN])
     totals = out.groupby(["gene", "round"])["n_labels"].transform("sum")
     out["proportion"] = np.where(totals > 0, out.n_labels / totals, 0.0)
     return out
 
 
 def plot_molecular_identity_fate(fates: pd.DataFrame, *, fish_id: str) -> plt.Figure:
-    """Render the ordered complete HCR-centric fate domain with counts and proportions."""
+    """One stacked bar per group (all called cells first when present, then each marker), complete fate domain."""
     if fates.empty: raise ValueError("No molecular labels found for fate review")
-    groups = list(fates[["gene", "round"]].drop_duplicates().itertuples(index=False, name=None))
-    fig, axes = plt.subplots(1, len(groups), figsize=(5.2 * len(groups), 4.8), squeeze=False, constrained_layout=True)
-    for ax, (gene, round_name) in zip(axes.flat, groups):
-        part = fates[(fates.gene == gene) & (fates["round"] == round_name)]
-        bars = ax.barh(part.fate, part.proportion, color="#4c78a8")
-        for bar, row in zip(bars, part.itertuples(index=False)): ax.text(bar.get_width() + .01, bar.get_y()+bar.get_height()/2, f"n={row.n_labels}", va="center", fontsize=8)
-        ax.set(xlim=(0, 1.18), xlabel="Proportion of segmented HCR labels", title=f"{gene} ({round_name}); n={int(part.n_labels.sum())}")
-        ax.tick_params(axis="y", labelsize=8)
-    fig.suptitle(f"{fish_id}: molecular identity fate (HCR-centric denominator)", fontweight="bold")
+    groups = list(fates[["gene", "round", "unit"]].drop_duplicates().itertuples(index=False, name=None))
+    fig, ax = plt.subplots(figsize=(11, 1.2 + 0.55 * len(groups)), constrained_layout=True)
+    for y, (gene, round_name, unit) in enumerate(groups):
+        part = fates[(fates.gene == gene) & (fates["round"] == round_name)].set_index("fate").reindex(MOLECULAR_FATE_DOMAIN)
+        left = 0.0
+        for fate, row in part.iterrows():
+            if row.n_labels > 0:
+                ax.barh(y, row.proportion, left=left, color=_MOLECULAR_FATE_COLORS[fate], edgecolor="white", lw=0.5)
+                if row.proportion >= 0.04:
+                    ax.text(left + row.proportion / 2, y, str(int(row.n_labels)), ha="center", va="center", fontsize=7,
+                            color="white" if fate in MOLECULAR_FATE_DOMAIN[5:8] + MOLECULAR_FATE_DOMAIN[11:] else "black")
+            left += row.proportion
+    ax.set_yticks(range(len(groups)))
+    ax.set_yticklabels([f"{g} ({r}), n={int(fates[(fates.gene == g) & (fates['round'] == r)].n_labels.sum())}" if r else
+                        f"{g}, n={int(fates[fates.gene == g].n_labels.sum())}" for g, r, _ in groups])
+    ax.invert_yaxis(); ax.set_xlim(0, 1)
+    ax.set_xlabel("proportion (all called cells: each ex-vivo cell once; marker rows: that marker's labels)")
+    ax.spines[["top", "right"]].set_visible(False)
+    handles = [plt.matplotlib.patches.Patch(color=_MOLECULAR_FATE_COLORS[f], label=f) for f in MOLECULAR_FATE_DOMAIN]
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=7, frameon=False)
+    ax.set_title(f"{fish_id}: molecular label fate — unmatched reason, then the retained functional ROI", fontweight="bold")
     return fig
 
 

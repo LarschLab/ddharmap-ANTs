@@ -11,7 +11,9 @@ import tifffile
 from codeants_2pf_hcr.plots.qc_molecular import (
     MOLECULAR_GEOMETRY_TRACKS,
     build_hcr_anatomy_centroid_offset_table,
+    MOLECULAR_FATE_DOMAIN,
     build_molecular_identity_fate_table,
+    plot_molecular_identity_fate,
     build_hcr_anatomy_match_outcome_table,
     build_hcr_functional_plane_status_donut_table,
     build_hcr_matching_flow_donut_table,
@@ -53,14 +55,29 @@ def _molecular_fate_inputs(tmp_path: Path, mode: str) -> dict:
     tifffile.imwrite(mask_path, anatomy, photometric="minisblack")
     pair_path = mask_path.with_name(mask_path.name.replace("_labels_uint16.tif", "_final_pairs.csv"))
     _csv(pair_path, [{"conf_label": 10, "twoP_label": 10}, {"conf_label": 20, "twoP_label": 20}])
+    match_path = mask_path.with_name(mask_path.name.replace("_labels_uint16.tif", "_matches.csv"))
+    _csv(match_path, [_candidate(10, 10), _candidate(20, 20)])
     geometry_path = _csv(tmp_path / "geometry.csv", [{"plane_idx": 0, "best_z": 0}])
-    identity_path = _csv(tmp_path / "identity.csv", [{"anat_label": 20, "has_unique_anat_match": True,
-                                                    "bpi_data_available": True, "response_is_active": True}])
+    identity_path = _csv(tmp_path / "identity.csv", [_identity_row(20, "Responsive neurons")])
     refs_path = tmp_path / "plane_refs_summary_geometry.json"
     refs_path.write_text(json.dumps([{"index": 0, "best_z": 0, "anat_label_z_mode": mode,
                                      "anat_label_z": 2 if mode == "reverse" else 0}]))
-    return dict(label_paths=[mask_path], final_pair_paths=[pair_path], identity_table_path=identity_path,
-                geometry_table_path=geometry_path, anatomy_labels_path=anatomy_path, plane_refs_path=refs_path)
+    return dict(label_paths=[mask_path], final_pair_paths=[pair_path], match_table_paths=[match_path],
+                identity_table_path=identity_path, geometry_table_path=geometry_path, anatomy_labels_path=anatomy_path,
+                plane_refs_path=refs_path, labels_share_ids=False)
+
+
+def _candidate(conf_label: int, twop_label: int, **flags) -> dict:
+    row = {"conf_label": conf_label, "twoP_label": twop_label, "is_small_speck": False,
+           "is_low_confidence_segmentation": False, "passes_anatomy_radius_gate": True, "pair_type": "1-1", "quality": "good"}
+    return {**row, **flags}
+
+
+def _identity_row(anat_label: int, summary: str, *, retained: bool = True, unique: bool = True) -> dict:
+    return {"anat_label": anat_label, "has_unique_anat_match": unique, "is_retained_one_per_anatomy_cell": retained,
+            "response_summary_class": summary,
+            # bpi_data_available is False for low-activity ROIs too: it must not decide the fate
+            "bpi_data_available": summary == "Responsive neurons"}
 
 
 @pytest.mark.parametrize("mode", ["direct", "reverse"])
@@ -70,10 +87,71 @@ def test_molecular_fate_uses_geometry_owned_label_pages(tmp_path: Path, mode: st
     counts = build_molecular_identity_fate_table(**inputs).set_index("fate")["n_labels"]
     assert counts["out-of-plane anatomy label"] == 1
     assert counts["in-plane responsive ROI"] == (1 if mode == "reverse" else 0)
-    assert counts["in-plane no functional ROI candidate"] == (0 if mode == "reverse" else 1)
+    assert counts["in-plane no functional ROI"] == (0 if mode == "reverse" else 1)
     assert counts.sum() == 2
-    assert len(counts) == 6
+    assert list(counts.index) == list(MOLECULAR_FATE_DOMAIN)
     assert {path: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+def test_molecular_fate_reports_unmatched_reasons_and_retained_roi_response(tmp_path: Path) -> None:
+    """Called-cell fates for a manual-gate-like export: unmatched reasons, then the retained ROI's response class."""
+    inputs = _molecular_fate_inputs(tmp_path, "reverse")  # page 2 holds anatomy label 20 and 30-34
+    anatomy = np.zeros((3, 12, 12), dtype=np.uint16)
+    for i, label in enumerate((20, 30, 31, 32)):
+        anatomy[0, i * 3:i * 3 + 2, 0:2] = label
+    anatomy[2, 0:2, 6:8] = 10  # on another page: out of plane
+    tifffile.imwrite(inputs["anatomy_labels_path"], anatomy, photometric="minisblack")
+    _csv(inputs["geometry_table_path"], [{"plane_idx": 0, "best_z": 2}])
+    inputs["plane_refs_path"].write_text(json.dumps([{"index": 0, "best_z": 2, "anat_label_z_mode": "reverse", "anat_label_z": 0}]))
+    # ex-vivo labels 1-12, shared by two marker files; 1-4 matched, 5-11 unmatched for each reason, 12 no candidate
+    pairs = [(1, 20), (2, 30), (3, 31), (4, 10)]
+    candidates = [_candidate(c, a) for c, a in pairs] + [
+        _candidate(5, 40, is_small_speck=True, is_low_confidence_segmentation=True),
+        _candidate(6, 41, is_low_confidence_segmentation=True, passes_anatomy_radius_gate=False),
+        _candidate(7, 42, is_low_confidence_segmentation=True),
+        _candidate(8, 43, passes_anatomy_radius_gate=False),
+        _candidate(9, 44, quality="iffy"),
+        _candidate(10, 45, pair_type="rejected", quality="rejected"),
+        _candidate(11, 46, pair_type="1-many", quality="good"),
+    ]
+    labels = np.zeros((1, 1, 12), dtype=np.uint16); labels[0, 0, :] = np.arange(1, 13)
+    files = []
+    for gene in ("sst1.2", "pth2"):
+        mask = tmp_path / f"L765_f04_exvivo_rbest_channel1_{gene}_cp_masks_in_2p_labels_uint16.tif"
+        tifffile.imwrite(mask, labels, photometric="minisblack")
+        _csv(mask.with_name(mask.name.replace("_labels_uint16.tif", "_final_pairs.csv")),
+             [{"conf_label": c, "twoP_label": a} for c, a in pairs])
+        _csv(mask.with_name(mask.name.replace("_labels_uint16.tif", "_matches.csv")), candidates)
+        files.append(mask)
+    _csv(inputs["identity_table_path"], [
+        _identity_row(20, "Low activity"),
+        _identity_row(30, "Low activity", retained=False), _identity_row(30, "Responsive neurons"),  # retained ROI decides
+        _identity_row(31, "Low-quality traces"),
+    ])
+    inputs.update(label_paths=files, final_pair_paths=[f.with_name(f.name.replace("_labels_uint16.tif", "_final_pairs.csv")) for f in files],
+                  match_table_paths=[f.with_name(f.name.replace("_labels_uint16.tif", "_matches.csv")) for f in files],
+                  labels_share_ids=True)
+
+    fates = build_molecular_identity_fate_table(**inputs)
+    cells = fates[fates.gene.eq("all called cells")].set_index("fate").n_labels
+    expected = {"in-plane low-activity ROI": 1, "in-plane responsive ROI": 1, "in-plane response unavailable": 1,
+                "out-of-plane anatomy label": 1, "unmatched: small speck": 1, "unmatched: large mask + radius gate": 1,
+                "unmatched: large mask": 1, "unmatched: radius gate": 1, "unmatched: IoU below minimum": 1,
+                "unmatched: one-to-one loser": 1, "unmatched: other": 1, "unmatched: no overlapping candidate": 1,
+                "in-plane no functional ROI": 0}
+    assert cells.to_dict() == expected
+    assert fates[fates.gene.eq("pth2")].n_labels.sum() == 12  # each marker row counts its own labels
+    assert fates[fates.gene.eq("all called cells")].unit.unique().tolist() == ["called cells (each once)"]
+    figure = plot_molecular_identity_fate(fates, fish_id=FISH_ID)
+    assert [t.get_text().split(",")[0] for t in figure.axes[0].get_yticklabels()][0] == "all called cells"
+    plt.close(figure)
+
+
+def test_molecular_fate_rejects_missing_candidate_table(tmp_path: Path) -> None:
+    inputs = _molecular_fate_inputs(tmp_path, "direct")
+    inputs["match_table_paths"] = []
+    with pytest.raises(FileNotFoundError, match="_matches.csv"):
+        build_molecular_identity_fate_table(**inputs)
 
 
 @pytest.mark.parametrize("fault", ["missing_file", "missing_plane", "duplicate", "missing_mode", "missing_page",
