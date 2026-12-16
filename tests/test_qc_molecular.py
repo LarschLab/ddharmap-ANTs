@@ -382,6 +382,7 @@ def test_hcr_anatomy_centroid_offset_plot_uses_accepted_pairs_with_lateral_xy_di
         anatomy_voxel_source_path=anatomy_voxel_source,
         hcr_label_paths=[hcr],
         final_pair_paths=[pairs],
+        anatomy_label_z_order="direct",
     )
 
     assert offsets["gene"].unique().tolist() == ["sst1.2"]
@@ -417,7 +418,35 @@ def test_hcr_anatomy_centroid_offsets_require_explicit_voxel_source(tmp_path: Pa
             anatomy_voxel_source_path=tmp_path / "missing.nrrd",
             hcr_label_paths=[hcr],
             final_pair_paths=[pairs],
+            anatomy_label_z_order="direct",
         )
+
+
+def test_hcr_anatomy_centroid_offsets_flip_reversed_anatomy_labels(tmp_path: Path) -> None:
+    # Anatomy label 7 sits on page 0 of a reversed label stack, i.e. physical page 2 of the 3-page grid,
+    # the same depth as HCR label 4; the Z offset must be 0, not the 4 um a direct read would give.
+    anatomy = tmp_path / "anatomy_labels.tif"
+    anatomy_voxel_source = tmp_path / "anatomy.nrrd"
+    hcr = tmp_path / "L765_f04_r2_channel2_sst1_2_cp_masks_in_2p_labels_uint16.tif"
+    pairs = tmp_path / "pairs.csv"
+    anatomy_arr = np.zeros((3, 5, 5), dtype="uint16")
+    anatomy_arr[0, 2, 2] = 7
+    hcr_arr = np.zeros_like(anatomy_arr)
+    hcr_arr[2, 2, 2] = 4
+    tifffile.imwrite(anatomy, anatomy_arr)
+    tifffile.imwrite(hcr, hcr_arr)
+    anatomy_image = sitk.GetImageFromArray(anatomy_arr)
+    anatomy_image.SetSpacing((0.5, 0.5, 2.0))
+    sitk.WriteImage(anatomy_image, str(anatomy_voxel_source), useCompression=False)
+    _csv(pairs, [{"conf_label": 4, "twoP_label": 7}])
+    kwargs = dict(anatomy_labels_path=anatomy, anatomy_voxel_source_path=anatomy_voxel_source,
+                  hcr_label_paths=[hcr], final_pair_paths=[pairs])
+
+    z = lambda order: build_hcr_anatomy_centroid_offset_table(**kwargs, anatomy_label_z_order=order).set_index("axis").loc["z", "offset_um"]
+    assert z("direct") == 4.0
+    assert z("reverse") == 0.0
+    with pytest.raises(ValueError, match="anatomy_label_z_order"):
+        z("unknown")
 
 
 def test_identity_qc_accepts_attachment_when_geometry_is_frozen_and_unchanged(tmp_path: Path) -> None:

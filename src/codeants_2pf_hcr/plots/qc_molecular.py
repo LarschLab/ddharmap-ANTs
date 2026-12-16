@@ -818,6 +818,7 @@ def build_hcr_anatomy_centroid_offset_table(
     anatomy_voxel_source_path: str | Path,
     hcr_label_paths: Sequence[str | Path],
     final_pair_paths: Sequence[str | Path],
+    anatomy_label_z_order: str,
 ) -> pd.DataFrame:
     """Return signed HCR-minus-anatomy centroid offsets for persisted HCR pairs.
 
@@ -826,7 +827,12 @@ def build_hcr_anatomy_centroid_offset_table(
     changes a molecular/anatomy pairing.  Physical spacing is required from an
     explicit anatomy-grid source (normally the prepared anatomy NRRD); label
     TIFF metadata is not trusted because segmentation exports may omit it.
+    ``anatomy_label_z_order`` is the anatomy-label page order relative to that
+    grid, as used by the HCR/anatomy matcher; reversed labels are flipped before
+    centroids are taken, so Z offsets compare the same physical depth.
     """
+    if anatomy_label_z_order not in {"direct", "reverse"}:
+        raise ValueError(f"anatomy_label_z_order must be 'direct' or 'reverse', got {anatomy_label_z_order!r}")
 
     anatomy_path = _path(anatomy_labels_path)
     if anatomy_path is None or not anatomy_path.is_file():
@@ -840,6 +846,8 @@ def build_hcr_anatomy_centroid_offset_table(
     anatomy = np.asarray(imread_any(anatomy_path))
     if anatomy.ndim != 3:
         raise ValueError(f"Anatomy label stack must be 3D ZYX, got {anatomy.shape}: {anatomy_path}")
+    if anatomy_label_z_order == "reverse":
+        anatomy = anatomy[::-1]
     anatomy_centroids = compute_centroids(anatomy)
     vox_zyx = _anatomy_grid_voxel_zyx_um(voxel_source_path)
     _, radius_summary = anatomy_max_section_xy_radii_um(
@@ -890,6 +898,7 @@ def build_hcr_anatomy_centroid_offset_table(
                         "anatomy_dy_um": float(vox_zyx["dy"]),
                         "anatomy_dz_um": float(vox_zyx["dz"]),
                         "anatomy_voxel_source_path": str(voxel_source_path),
+                        "anatomy_label_z_order": anatomy_label_z_order,
                         "mask_path": str(mask_path),
                         "final_pairs_path": str(pairs_path),
                     }
