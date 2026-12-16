@@ -58,6 +58,19 @@ class QCNotebookContext:
             return native_product_path(self.fish_dir, stage, relative)
         return self.stage_paths[stage] / relative
 
+    def hcr_matching_root(self) -> Path:
+        """Folder of the HCR→anatomy pair artifacts behind the production identity tables.
+
+        Once the manual ex-vivo identity gate has run (awaiting continuation or continued), the
+        identity tables come from the gate's export, so QC reads the pairs there; otherwise it reads
+        the automated ``register-hcr-to-anatomy`` products.
+        """
+        from .manual_identity_pipeline import GATE_AWAITING, GATE_CONTINUED, read_gate
+        gate = read_gate(self.fish_id, self.local_root, pipeline_root=self.pipeline_root)
+        if gate and gate.get("status") in (GATE_AWAITING, GATE_CONTINUED):
+            return Path(gate["aligned"])
+        return self.product_path("register-hcr-to-anatomy", "confocal/aligned")
+
 
 def _resolved(path: Path | str) -> Path:
     return Path(path).expanduser().resolve(strict=False)

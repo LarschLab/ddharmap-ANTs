@@ -575,8 +575,9 @@ def run_identity_gate(dataset, frozen_path, local_root, *, pipeline_root=None, c
     for gene, chosen in sorted(positives.items()):
         marker = dataset.markers[chosen['stack']]
         labels = sorted(chosen['labels'])
-        uid = f'{fish}_exvivo_{marker["round_id"]}_{marker["source_channel"]}_{gene_token(gene)}_cp_masks'
-        base = aligned / f'{uid}_in_2p'
+        # mask_uid follows the HCR route (pipeline._hcr_mask_uid): the file stem without '_cp_masks'.
+        uid = f'{fish}_exvivo_{marker["round_id"]}_{marker["source_channel"]}_{gene_token(gene)}'
+        base = aligned / f'{uid}_cp_masks_in_2p'
         subset = np.where(np.isin(warped, labels), warped, 0)
         _write_warped_label_tiff(Path(f'{base}_labels_uint16.tif'), subset, like_img=fixed_img)
         for suffix, frame in (('matches', matches), ('final_pairs', final_pairs), ('review', review)):

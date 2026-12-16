@@ -12,6 +12,7 @@ ants = pytest.importorskip('ants')
 tifffile = pytest.importorskip('tifffile')
 
 from codeants_2pf_hcr import manual_identity_pipeline as mip
+from codeants_2pf_hcr import pipeline as pipeline_module
 from codeants_2pf_hcr.manual_identity import AnnotationSession, Dataset
 from codeants_2pf_hcr.matching import GEOMETRY_FIRST_DEDUP_COLUMNS
 
@@ -152,6 +153,11 @@ def test_prepare_review_gate_writes_roi_tables_at_assign_location(tmp_path):
     assert meta['identity_source'] == 'manual_exvivo' and meta['filter_stats']['n_labels_after'] == 1
     metrics = pd.read_csv(aligned / 'hcr_label_metrics.csv')
     assert set(metrics.gene) == {'pth2', 'sst1.2'} and set(metrics.measurement_space) == {'native_exvivo'}
+    # Each label file's metrics are found by the HCR-route mask_uid convention (stem without '_cp_masks').
+    for label_path in aligned.glob('*_cp_masks_in_2p_labels_uint16.tif'):
+        uid = label_path.name.removesuffix('_cp_masks_in_2p_labels_uint16.tif')
+        assert uid == pipeline_module._hcr_mask_uid(label_path)
+        assert set(metrics.loc[metrics.mask_uid.eq(uid), 'conf_label']) == set(np.unique(tifffile.imread(label_path))) - {0}
     audit = pd.read_csv(Path(gate['export']) / 'manual_identity_audit.csv').set_index(['exvivo_label_id', 'gene'])
     assert audit.loc[(33, 'pth2'), 'outcome'] == 'blocking_issue'
     assert audit.loc[(11, 'pth2'), 'outcome'] == 'exported'

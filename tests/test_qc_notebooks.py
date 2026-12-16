@@ -151,3 +151,23 @@ def test_read_only_loaders_parse_and_validate_identity(tmp_path: Path) -> None:
     assert load_qc_image(image_path).size == (3, 2)
     with pytest.raises(ValueError, match="contains fish IDs"):
         load_qc_csv(csv_path, expected_fish_id="L765_f05")
+
+
+@pytest.mark.parametrize("status, uses_gate", [("continued", True), ("awaiting_continuation", True), (None, False)])
+def test_hcr_matching_root_follows_manual_identity_gate(tmp_path, status, uses_gate):
+    from codeants_2pf_hcr.manual_identity_pipeline import fish_pipeline_paths, manual_identity_root
+    from codeants_2pf_hcr.qc_notebooks import QCNotebookContext
+
+    fish_dir = tmp_path / "L999_f01"
+    automated = tmp_path / "automated_stage"
+    gate_aligned = tmp_path / "manual_export" / "aligned"
+    if status is not None:
+        root = manual_identity_root(fish_pipeline_paths("L999_f01", tmp_path, fish_dir))
+        root.mkdir(parents=True)
+        (root / "gate.json").write_text(json.dumps({"status": status, "aligned": str(gate_aligned)}))
+    context = QCNotebookContext(fish_id="L999_f01", local_root=tmp_path, fish_dir=fish_dir, pipeline_root=fish_dir,
+                                stage_paths={"register-hcr-to-anatomy": automated}, manifest_paths={}, provenance={})
+
+    expected = gate_aligned if uses_gate else context.product_path("register-hcr-to-anatomy", "confocal/aligned")
+    assert context.hcr_matching_root() == expected
+    assert (context.hcr_matching_root() == gate_aligned) is uses_gate

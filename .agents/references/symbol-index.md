@@ -29,6 +29,7 @@ Generated manually for the current extracted package surface.
 
 - `QCNotebookConfig`: Explicit `fish_id`, direct-containing `local_root`, and optional isolated `pipeline_root` selection for every QC notebook.
 - `QCNotebookContext`: Fish-scoped, provenance-bearing review context with resolved fish, stage, and manifest paths.
+- `QCNotebookContext.hcr_matching_root()`: HCR→anatomy pair folder behind the production identity: the manual identity gate's `aligned` export once the gate has run, else `register-hcr-to-anatomy/confocal/aligned` (QC notebooks 04 and 05).
 - `resolve_qc_notebook_context`: Validate fish identity, direct-root layout, pipeline containment, and any persisted manifest fish/root claims before review.
 - `build_qc_stage_inventory`: Build a read-only declared-stage artifact/manifest inventory for notebook `00`.
 - `load_qc_csv`, `load_qc_json`, `load_qc_image`: Read persisted review evidence without changing it, with optional fish-table validation.
